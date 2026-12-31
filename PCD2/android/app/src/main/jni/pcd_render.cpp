@@ -328,8 +328,10 @@ static void renderOctreeFrame() {
                 if (xx >= 0 && xx < W && yy >= 0 && yy < H) g_cbuf[(size_t)yy * W + xx] = c1;
             }
             for (int k = -rr; k <= rr; k++) {
-                int x1 = sx + k, y1 = sy; if (x1 >= 0 && x1 < W) g_cbuf[(size_t)y1 * W + x1] = c1;
-                int x2 = sx, y2 = sy + k; if (y2 >= 0 && y2 < H) g_cbuf[(size_t)y2 * W + x2] = c1;
+                int x1 = sx + k, y1 = sy;
+                if (x1 >= 0 && x1 < W && y1 >= 0 && y1 < H) g_cbuf[(size_t)y1 * W + x1] = c1;
+                int x2 = sx, y2 = sy + k;
+                if (x2 >= 0 && x2 < W && y2 >= 0 && y2 < H) g_cbuf[(size_t)y2 * W + x2] = c1;
             }
         }
     }
@@ -466,8 +468,10 @@ static void renderFrame() {
             }
             // 中心竖线/横线(十字)
             for (int k = -rr; k <= rr; k++) {
-                int x1 = sx + k, y1 = sy; if (x1 >= 0 && x1 < W) { size_t ii = (size_t)y1 * W + x1; g_cbuf[ii] = c1; }
-                int x2 = sx, y2 = sy + k; if (y2 >= 0 && y2 < H) { size_t ii = (size_t)y2 * W + x2; g_cbuf[ii] = c1; }
+                int x1 = sx + k, y1 = sy;
+                if (x1 >= 0 && x1 < W && y1 >= 0 && y1 < H) { size_t ii = (size_t)y1 * W + x1; g_cbuf[ii] = c1; }
+                int x2 = sx, y2 = sy + k;
+                if (x2 >= 0 && x2 < W && y2 >= 0 && y2 < H) { size_t ii = (size_t)y2 * W + x2; g_cbuf[ii] = c1; }
             }
         }
     }
