@@ -661,8 +661,8 @@ function camU(c) { const F = camF(c), R = camR(c); return [R[1] * F[2], -R[0] * 
 function updateHud() { if (!index) return; try { _updateHud(); } catch (e) { hud.textContent = 'HUD错误: ' + e.message; } }
 function _updateHud() {
   const lv = cam.dist;
-  hud.innerHTML = `<b>${name}</b> ${Math.round(index.totalPoints / 1e4)} 万点${srcFileBytes ? ' (' + (srcFileBytes / 1048576).toFixed(1) + ' MB)' : ''} <span style="color:#35d0c0">[${imported ? '数据源:本地导入·本地建树' : (loadMode === 'processed' ? '数据源:服务器处理后·预打包八叉树' : (localMode ? '数据源:服务器全量·本地建树' : '八叉树·按需'))}]</span><br>` +
-    `节点 ${index.nodes.length} 已载 ${loadedNodes.size} 显示${pointsDrawn} 距${Math.round(cam.dist / 1000)}m` +
+  hud.innerHTML = `<b>${name}</b> ${Math.round(index.totalPoints / 1e4)} 万点${srcFileBytes ? ' (' + (srcFileBytes / 1048576).toFixed(1) + ' MB)' : ''} <span style="color:#35d0c0">[${imported ? '数据源:本地导入·本地建树' : (loadMode === 'processed' && !localMode ? '数据源:服务器处理后·按需下发' : (localMode ? '数据源:服务器全量·本地建树' : '八叉树·按需'))}]</span><br>` +
+    `节点 ${index.nodes.length} 已载 ${loadedNodes.size} 显示${pointsDrawn}${(!localMode && lastQueryUsed) ? (' 已下发' + lastQueryUsed) : ''} 距${Math.round(cam.dist / 1000)}m` +
     (lastQueryLod >= 0 ? ` LOD${lastQueryLod}` : ' LOD自适应') +
     (sec.on ? ` <b style="color:#ff9a3d">截面${sec.axis.toUpperCase()}</b>` : '');
 }
@@ -980,43 +980,44 @@ function applyLocalIndex(oct, srcName, fromImport) {
 }
 let guardTimerId = null;
 
-// 从服务端拉原始 pcd, 浏览器本地建八叉树 (全量接收 -> 本地处理)
-// 服务器处理后下载: 下载服务端预打包好的八叉树 (node+index 合一), 浏览器直接解码使用, 不建树
+// 服务器处理后下载: 服务端已建好的八叉树, 按视锥"看多少下载多少"
+//   GET /octree/<name>/info (结构, ~57KB) -> POST /query (视锥+SSE+预算) -> POST /nodes_batch (只下视野内节点, 每批几 MB)
+//   不落盘 500MB, 不建树; 与手机端"服务器处理后下载"同一套方式
 async function loadProcessed(nm) {
   name = nm;
-  setLoading(true, '处理后下载：下载预打包八叉树（' + nm + '，约 500MB）…', 3);
+  setLoading(true, '处理后下载：获取八叉树索引 ' + nm + ' …', 3);
   const token = ++loadToken;
   if (curLoadAbort) { try { curLoadAbort.abort(); } catch (e) {} }
   const ctrl = new AbortController();
   curLoadAbort = ctrl;
   try {
-    const resp = await fetch(`/octree/${encodeURIComponent(nm)}/pack`, { signal: ctrl.signal });
+    const resp = await fetch(`/octree/${encodeURIComponent(nm)}/info`, { signal: ctrl.signal });
     if (!resp.ok) throw new Error('HTTP ' + resp.status + '（需要该文件已有预生成八叉树缓存）');
-    const total = +(resp.headers.get('Content-Length') || 0);
-    const reader = resp.body && resp.body.getReader ? resp.body.getReader() : null;
-    let buf;
-    if (reader) {
-      const chunks = []; let done = 0;
-      for (;;) {
-        const r = await reader.read();
-        if (r.done) break;
-        if (token !== loadToken) return;
-        chunks.push(r.value); done += r.value.length;
-        if (total) setLoading(true, '处理后下载：下载预打包八叉树… ' + (done / 1048576).toFixed(1) + '/' + (total / 1048576).toFixed(1) + ' MB', Math.min(80, 3 + done / total * 77));
-      }
-      const all = new Uint8Array(done); let o = 0;
-      for (const c of chunks) { all.set(c, o); o += c.length; }
-      buf = all.buffer;
-    } else {
-      buf = await resp.arrayBuffer();
-    }
+    const info = await resp.json();
     if (token !== loadToken) return;
-    setLoading(true, '处理后下载：解码八叉树索引…', 85);
-    await new Promise(r => setTimeout(r, 10));
-    if (token !== loadToken) return;
-    const oct = unpackOctreePack(buf);
-    srcFileBytes = buf.byteLength;
-    applyLocalIndex(oct, nm, false);
+    // 切到"服务端按需下发"模式: queryNodes() 会走 fetch /query + /nodes_batch 分支
+    localMode = false;
+    localIndex = null;
+    imported = false;
+    dataGen++;
+    pendingQuery = false;
+    if (typeof guardTimerId !== 'undefined' && guardTimerId) { clearInterval(guardTimerId); guardTimerId = null; }
+    index = parseOctreeInfo(info);
+    loadedNodes.clear(); drawPts = null; drawCount = 0;
+    lastRenderSig = null;
+    srcFileBytes = 0;          // 按需下发不落盘, 不显示整包大小; HUD 显示已下发点数
+    fitView();
+    setLoading(false);
+    dirty = true;
+    const gen = dataGen;
+    setTimeout(() => { if (gen !== dataGen) return; queryNodes(); dirty = true; }, 50);
+    let guard = 0;
+    guardTimerId = setInterval(() => {
+      if (gen !== dataGen) { clearInterval(guardTimerId); guardTimerId = null; return; }
+      if (!pendingQuery) queryNodes();
+      render();
+      if (++guard > 30) { clearInterval(guardTimerId); guardTimerId = null; }
+    }, 250);
   } catch (err) {
     if (token !== loadToken || (err && err.name === 'AbortError')) return;
     setLoading(true, '加载失败: ' + err.message, 100);

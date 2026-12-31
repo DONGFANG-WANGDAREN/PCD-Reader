@@ -9,7 +9,7 @@
 | | PCD1 | PCD2 |
 | --- | --- | --- |
 | 核心思想 | **体素网格**：整屏统一 LOD 的规则点阵 | **八叉树**：按空间切块 + 每节点独立 LOD（仿 MindCloud Go） |
-| 数据来源（3 种） | **① 全量下载**：`GET /files/<name>/pcd` 发原始 `map.pcd`（252MB）→ 客户端本地体素化为 `.pcdi`；**② 处理后下载**：`GET /files/<name>/pcdi2` 直接发服务端预生成 `.pcdi`（约 4.8MB）→ 客户端直接用，不做体素化；**③ 本地导入**：选手机/电脑里的 `.pcd` 文件，客户端本地体素化 | **① 全量下载**：`GET /files/<name>/pcd` 发原始 `map.pcd`（252MB）→ 客户端本地建八叉树（手机 native 约 21s / 网页 JS 约 110s）；**② 处理后下载**：服务端处理好的八叉树——**手机**按视锥按需下发（`info` → `query` → `nodes_batch`，**加载什么就下载什么**，每批几十 MB）；**网页**下载服务端预打包 `OCP2`（index+nodes 合一，约 500MB，流式）解包直接用；**③ 本地导入**：选本地 `.pcd`，客户端本地建八叉树 |
+| 数据来源（3 种） | **① 全量下载**：`GET /files/<name>/pcd` 发原始 `map.pcd`（252MB）→ 客户端本地体素化为 `.pcdi`；**② 处理后下载**：`GET /files/<name>/pcdi2` 直接发服务端预生成 `.pcdi`（约 4.8MB）→ 客户端直接用，不做体素化；**③ 本地导入**：选手机/电脑里的 `.pcd` 文件，客户端本地体素化 | **① 全量下载**：`GET /files/<name>/pcd` 发原始 `map.pcd`（252MB）→ 客户端本地建八叉树（手机 native 约 21s / 网页 JS 约 110s）；**② 处理后下载**：服务端处理好的八叉树——**手机**按视锥按需下发（`info` → `query` → `nodes_batch`，**加载什么就下载什么**，每批几十 MB）；**网页**同样按视锥按需下发（`info` → `query` → `nodes_batch`，看多少下多少，一次仅几百 KB~几 MB）；**③ 本地导入**：选本地 `.pcd`，客户端本地建八叉树 |
 | 数据在谁手里 | 全量下载/本地导入：全量拿到原始 pcd 后在本地建索引，之后渲染不再联网；处理后下载：客户端直接拿现成索引，不建索引 | 全量下载/本地导入：原始 pcd 在本地建树，之后渲染不再联网；处理后下载：手机不落盘、每次只下视野内节点（渲染期间仍按需请求服务端）；网页一次拿完整包后本地查询 |
 | 服务端 | 只发文件（`/files/<name>/pcd`、`/pcdi2`）+ 网页查看器/控制页；不做压缩/建树 | 只发文件（`/files/<name>/pcd`）+ 八叉树缓存接口（`/octree/<name>/info|query|nodes_batch|pack`）+ 网页查看器/控制页；不建树（只读 `octree_cache_root` 预生成缓存） |
 | 观感 | 均匀、点阵感、满 | 真实点云、细节多、有颗粒感 |
@@ -65,7 +65,7 @@
 
 | 来源 | 手机 APP | 网页 APP |
 | --- | --- | --- |
-| **① 服务器** | 手机连电脑服务（8770 / 8782）：点「服务器地址」只保存地址；点「全量下载」`GET /files/<name>/pcd`（252MB，本地建索引）；点「服务器处理后下载」= 服务端处理好的数据（PCD1 `/files/<name>/pcdi2` 4.8MB；PCD2 按需 `info/query/nodes_batch` 每批几十 MB）；「取消加载」可强中断 | 打开 `/viewer` **只拉文件列表、不自动下载**；点「全量下载」= 原始 `Map/map.pcd`（浏览器本地建索引）；点「处理后下载」= 服务端处理好的数据（PCD1 `/files/<name>/pcdi2` 4.8MB；PCD2 `/octree/<name>/pack` 预打包八叉树）；「取消加载」可强中断 |
+| **① 服务器** | 手机连电脑服务（8770 / 8782）：点「服务器地址」只保存地址；点「全量下载」`GET /files/<name>/pcd`（252MB，本地建索引）；点「服务器处理后下载」= 服务端处理好的数据（PCD1 `/files/<name>/pcdi2` 4.8MB；PCD2 按需 `info/query/nodes_batch` 每批几十 MB）；「取消加载」可强中断 | 打开 `/viewer` **只拉文件列表、不自动下载**；点「全量下载」= 原始 `Map/map.pcd`（浏览器本地建索引）；点「处理后下载」= 服务端处理好的数据（PCD1 `/files/<name>/pcdi2` 4.8MB；PCD2 按需 `info/query/nodes_batch`，看多少下多少）；「取消加载」可强中断 |
 | **② 本地导入** | 点「导入 pcd」从手机文件管理选（默认定位 `PCD/` 目录，即 `PCD/map.pcd`） | 点「导入 pcd 文件」选本地文件（默认选项目 `Map/map.pcd`） |
 
 ### 全量下载 vs 处理后下载：三端硬件 / 网络要求（写在一起）
@@ -76,7 +76,7 @@
 
 | 要求 | PCD1 全量下载 | PCD1 处理后下载 | PCD2 全量下载 | PCD2 处理后下载 |
 | --- | --- | --- | --- | --- |
-| **网络**·下载内容 | 原始 `map.pcd` | 预生成 `.pcdi` | 原始 `map.pcd` | 按需节点（每次 `nodes_batch`）或预打包 `OCP2`（约 500MB） |
+| **网络**·下载内容 | 原始 `map.pcd` | 预生成 `.pcdi` | 原始 `map.pcd` | 按需节点（每次 `nodes_batch`，看多少下多少） |
 | **网络**·单次总量 | **252 MB** | **约 4.8 MB** | **252 MB** | 首次视野 **几十 MB**，之后按视角增量 |
 | **网络**·带宽要求 | 高：需稳定带宽，Wi-Fi 约 1.3MB/s（~3 分钟）；USB/adb 约 26MB/s | 极低：4.8MB 秒级完成 | 高：需稳定带宽，Wi-Fi 约 1.3MB/s（~3 分钟）；USB/adb 约 26MB/s | **中**：首次几十 MB，之后增量；弱网也能看 |
 | **客户端**·本地建索引 | 是（体素化，毫秒级） | **否** | 是（建八叉树：手机 native ~21s / 网页 JS ~110s） | **否**（服务端已建好） |
@@ -84,7 +84,7 @@
 | **客户端**·磁盘占用 | 252MB + 4.8MB | ~4.8MB | 252MB + 496MB | 不落盘 500MB（网页）/ 按需内存（手机） |
 | **客户端**·CPU/GPU | 低（体素化瞬时） | 最低 | **高**（建树吃 CPU、渲染吃 GPU/带宽） | 中（每帧查询选层 + 解码节点） |
 | **客户端**·适合设备 | 低配手机/浏览器 | 低配手机/浏览器 | 中高端设备 | 中端及以上（跳过建树，比全量省 CPU/内存/磁盘） |
-| **服务端**·准备 | 只需 `Map/map.pcd`（252MB）；缓存可选（首次启动会自动转一份 `.pcdi` 供网页旧接口用） | 需预生成 `PCD1/cache/{md5(name)}_<name>.pcdi`（4.8MB）与同名 `.json` 元数据；由 `pcd_index` 生成（服务端启动时自动补齐） | 只需 `Map/map.pcd`（252MB） | 需预生成 `PCD2/octree_cache_root/oct_<md5前8位>/{index.bin,nodes.bin}`（57KB + 496MB）与 `source.stamp`，由 `octree_index` 生成；`/octree/<name>/pack` 只读这两个文件流式拼包 |
+| **服务端**·准备 | 只需 `Map/map.pcd`（252MB）；缓存可选（首次启动会自动转一份 `.pcdi` 供网页旧接口用） | 需预生成 `PCD1/cache/{md5(name)}_<name>.pcdi`（4.8MB）与同名 `.json` 元数据；由 `pcd_index` 生成（服务端启动时自动补齐） | 只需 `Map/map.pcd`（252MB） | 需预生成 `PCD2/octree_cache_root/oct_<md5前8位>/{index.bin,nodes.bin}`（57KB + 496MB）与 `source.stamp`，由 `octree_index` 生成；手机/网页处理后下载都按需读这两个文件 |
 | **服务端**·CPU/内存 | 低：只做顺序读盘 + socket 发送（4MB `SO_SNDBUF`、`TCP_NODELAY`、1MB 分块），单核即可；内存约 252MB 文件缓冲（页缓存） | 极低：`.pcdi` 4.8MB 常驻内存；每次只读内存发 4.8MB | 低：同样只做顺序读盘 + socket 发送（4MB `SO_SNDBUF`、`TCP_NODELAY`、1MB 分块），单核即可 | **中**：`query` 每次做 800 节点视锥/SSE/预算计算（纯 Python，毫秒~数十毫秒）；`nodes_batch` 按需读 `nodes.bin` 节点段并解码为 `fffBBBB`（16B/点）；`pack` 流式读 500MB 文件 |
 | **服务端**·磁盘 | 252MB（原始 pcd）；`PCD1/cache` 另存 4.8MB（含 `.DS_Store` 等忽略） | 252MB + 4.8MB（缓存） | 252MB（原始 pcd）；`octree_cache_root` 另存约 496MB（index.bin 57KB + nodes.bin 496MB） | 252MB + 496MB 缓存；`nodes.bin` 需可随机读（按节点 `offset` seek） |
 | **服务端**·带宽（每次） | 252MB（大头，约 3 分钟/设备 @Wi-Fi 1.3MB/s） | 极小：4.8MB（秒级） | 252MB | 手机按需：每批 `nodes_batch` 几十 MB（约 0.4MB/批×多批，随视野）；网页 `pack`：约 500MB 流式一次 |
@@ -216,7 +216,7 @@
 | --- | --- |
 | 入口 | PCD1 `http://<ip>:8770/viewer`，PCD2 `http://<ip>:8782/viewer`（服务开关页在 `/`，页面里显示本机地址、**局域网其他电脑访问地址** `lanUrl`、手机 App 连接地址） |
 | 数据源 | **① 服务器**（自动 `/files` → `Map/map.pcd`，默认全量下载；也可点「服务器2」切到服务端处理后下载） / **② 本地导入**（「导入 pcd 文件」选本地 pcd） |
-| 按钮 | 「服务器地址」（只保存地址）、「全量下载」（原始 pcd，浏览器本地建索引）、「处理后下载」（服务端预生成索引/预打包八叉树，浏览器直接用）、「取消加载」（强中断下载/建索引）；下拉换文件不自动下载 |
+| 按钮 | 「服务器地址」（只保存地址）、「全量下载」（原始 pcd，浏览器本地建索引）、「处理后下载」（服务端预生成索引/按需下发八叉树）、「取消加载」（强中断下载/建索引）；下拉换文件不自动下载 |
 | 数据流 | **全量接收原始 pcd → 浏览器本地建索引 → 浏览器本地渲染**，服务端只发文件不参与处理 |
 | HUD 标签 | `[数据源:服务器...]` / `[数据源:本地导入...]`，带文件大小 `(252.2 MB)` |
 | 渲染 | 浏览器 Canvas + `ImageData` 软光栅（`Uint32` 视图交换 RGBA 写回）、z-buffer、方形 splat |
@@ -237,7 +237,7 @@
 ## 3. PCD2 网页策略
 
 - **数据**：`loadFile(nm)` → `GET /files/<name>/pcd` **全量下载原始 252MB** → **浏览器本地建八叉树**（`octree_build.js` 的 `buildOctreeFromPcd`，与手机 `local_build.cpp` 同算法：2m 密度着色 → 递归 8 叉 maxDepth=4/basePoints=2000 → 每节点 6 级 LOD 编码）→ `applyLocalIndex()` 设置 `localMode=true` → `localQuery()` 本地查询。
-- **处理后下载**：点「处理后下载」→ `GET /octree/<name>/pack` **直接下载服务端预打包好的八叉树**（`OCP2` 包 = index + nodes 合一，约 500MB，流式下载带 MB 进度）→ `unpackOctreePack()` 解出节点表与 `nodes` 数据 → 与本地建树同一套 `localQuery()` 查询渲染，**不建树**（HUD 标 `[数据源:服务器处理后·预打包八叉树]`）。
+- **处理后下载（按需下发，与手机一致）**：`GET /octree/<name>/info` 取八叉树结构（约 240KB）→ 相机变化时 `POST /octree/<name>/query`（视锥 + SSE + 预算）→ `POST /octree/<name>/nodes_batch` **只下载当前视野需要的节点**（每批几分~几十 KB，随视野增量），**不下载 500MB、不建树**；HUD 标 `[数据源:服务器处理后·按需下发]` 并显示「已下发 N 点」。
 - **本地导入**：`importPcdFile(file)` 同理。
 - **本地查询** `localQuery(cv)`（不调服务端）：
   1. 视锥投影叶子节点 AABB → 面积 `area`；
@@ -271,7 +271,8 @@
 | `GET /files` | 文件列表（`Map` 目录下 `*.pcd`） |
 | `GET /files/<name>/pcd` | **发原始 `.pcd`**（252MB，支持 Range，1MB 分块，`TCP_NODELAY`+4MB send buf）——全量下载用 |
 | `GET /files/<name>/pcdi2`（PCD1 新增） | **服务器处理后下载**：发预生成 `.pcdi`（约 4.8MB，读 `PCD1/cache`），支持 Range |
-| `GET /octree/<name>/pack`（PCD2 新增） | **服务器处理后下载**：流式发预打包八叉树 `OCP2` 包（header+index+u64+u64+nodes.bin），读 `PCD2/octree_cache_root` |
+| `GET /octree/<name>/info`、`POST /octree/<name>/query`、`POST /octree/<name>/nodes_batch` | **PCD2 处理后下载（按需下发）**：手机与网页都用这套；`info` 取结构，`query` 视锥选层，`nodes_batch` 只发视野内节点（看多少下多少） |
+| `GET /octree/<name>/pack`（PCD2 备用） | 整包流式发预打包八叉树 `OCP2`（header+index+u64+u64+nodes.bin）——仅备用，手机/网页当前不走 |
 | `GET /pcdi_build.js`（PCD1）/ `GET /octree_build.js`（PCD2） | 网页本地建索引脚本 |
 | `GET /progress` | 转换进度 JSON |
 | 旧接口（保留，网页已不走）：PCD1 `/files/<name>/pcdi|meta|points`；PCD2 `/octree/<name>/info|query|nodes|nodes_batch|progress` | 只读预生成缓存/兼容 |
