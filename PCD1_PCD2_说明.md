@@ -306,3 +306,47 @@ PCD-Reader/
 
 - 桌面入口：`PCD服务开关.app`、`PCD查看器.app`、`PCD#2服务开关.app`、`PCD#2查看器.app`。
 - 可调环境变量：`PCD2_DENSITY`（默认 0.075，屏幕密度上限）。
+
+---
+
+## 五、问题调查记录（2026-12-31）
+
+> 以下为**已验证**结论；当时只查不改代码，记录在此备查。
+
+### 1. PCD2 手机 App 运行中闪退（native crash）
+
+**现象**：PCD2 手机 App 运行一会儿闪退（PCD1 不闪退）。
+
+**证据**
+- `adb logcat -b crash` 抓到：`Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x74d4decdac`，栈顶 `Java_com_pcdreader_viewer2_MainActivity_nativeRender__nativeRender+2100` → `nativeRender`。
+- 反汇编 `libpcdrender.so`（arm64）确认 `0x1aec4` 是 `str w24, [x8, w11, uxtw #2]`：写 `g_cbuf[(size_t)yy*W + xx] = c1`。
+- 对应源码 `PCD2/android/app/src/main/jni/pcd_render.cpp` 的 `renderOctreeFrame()` 里**标记点十字线**循环（约 329-333 行）：
+  ```cpp
+  for (int k = -rr; k <= rr; k++) {
+      int x1 = sx + k, y1 = sy; if (x1 >= 0 && x1 < W) g_cbuf[(size_t)y1 * W + x1] = c1;  // y1 没检查
+      int x2 = sx, y2 = sy + k; if (y2 >= 0 && y2 < H) g_cbuf[(size_t)y2 * W + x2] = c1;  // x2 没检查
+  }
+  ```
+  而 `sx, sy` 只做了宽松判断（`sx/sy ∈ [-30, W+30]`），所以 `y1=sy` 或 `x2=sx` 可以越出 `[0,W)`/`[0,H)`；`g_cbuf` 只按 `W*H` 分配，越界写到相邻内存 → SIGSEGV。
+- 触发条件：设备上存有标点（`files/markers.json` 现有 3 个点位），`renderOctreeFrame` 每帧都画标记；十字线 k 到 ±rr（rr≥6），当标记投影靠近/越出屏幕边缘时必然越界。
+- 同函数里另一处十字循环（`x1 = sx+k, y1 = sy`）也有同样的 `y1` 未检查问题；`renderFrame()`（体素模式 PCD1）的标记绘制有 `yy` 检查，所以 PCD1 不崩。
+- 设备环境：Redmi cannon（Android 12, arm64, 1080×2340, ~7.7GB 内存），非内存不足（`dumpsys meminfo` 无异常）。
+
+**结论**：闪退是 `pcd_render.cpp` `renderOctreeFrame()` 标记点十字线的边界检查缺失（`y1` / `x2` 未判），与网络/内存无关。**修法**：两行分别补 `y1 >= 0 && y1 < H`、`x2 >= 0 && x2 < W` 的完整判断。
+
+### 2. PCD2 手机显示效果为什么比网页好（同一份八叉树数据）
+
+两边算法一致（视锥 + SSE=2.0 + 密度 0.075 + 预算截断），但实测渲染像素不同：
+
+| 项 | 手机 App（native） | 网页（Canvas） |
+| --- | --- | --- |
+| 每帧点数预算 | **400,000**（`requestLocalQuery` 里 `budget = 400000`） | **1,500,000**（`BUDGET = 1500000`） |
+| 点径 | `dotPx = W/1080 * 1.1 * dotScale`（W=1080 → **1.1px**） | `rad = clamp(W/1080*0.75*(1+(dist/ext-1)*0.06), 0.55, 1.3) * dotScale`（1600 宽 → 约 1.1px，但随距离放大到 1.3） |
+| 视口尺寸 | `Wv = min(w,1080)`，`Hv = h/scale` | `W = cssW * min(dpr,2)` |
+
+**实测对比**（同视角、同为"全量下载/本地建树"）：
+- 手机截图（1080×2340）与网页截图（1400×757）放大单点区后，手机点更小更实、颗粒清晰（亮点密度比 0.554）；网页点略大略糊（亮点密度比 0.512、点团更连片）。
+- 原因核心：**网页点径随相机距离放大系数 0.06 额外增大且上限 1.3px，且网页每帧预算 150 万点（比手机多 3.75 倍）**；手机 40 万点配上 1.1px 小点，单点更独立、细节更锐利。
+- 另一因素：网页 `dpr` 上限 2，高分屏上 `W` 更大但 `rad` 按 `W/1080` 计算被 `min(1.3)` 封顶，点相对更小/更糊；手机是等比例 `Wv=1080` 固定缓冲。
+
+**结论**：不是数据/算法差异，是**点径公式与每帧点数预算**不同——手机点更细（1.1px 固定、预算 40 万），网页点更粗（距离放大到 1.3px、预算 150 万）。可统一两边的 `dotPx`/`BUDGET` 来对齐观感。
