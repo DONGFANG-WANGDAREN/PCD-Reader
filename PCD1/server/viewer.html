@@ -67,7 +67,14 @@
   <div class="panel">
     <select id="fileSel" style="width:100%"></select>
     <button id="btnImportPcd" style="width:100%">导入 pcd 文件</button>
-    <button id="btnServer2" style="width:100%">服务器2</button>
+    <div class="grid2">
+      <button id="btnServerAddr">服务器地址</button>
+      <button id="btnStop">取消加载</button>
+    </div>
+    <div class="grid2">
+      <button id="btnFull" class="on">全量下载</button>
+      <button id="btnProcessed">处理后下载</button>
+    </div>
     <input id="pcdFileInput" type="file" accept=".pcd" style="display:none">
     <div class="grid2">
       <button id="btnTop">俯视</button>
@@ -130,8 +137,11 @@ let W = 1, H = 1, dpr = 1;
 let imgData = null, imgData32 = null, pix32 = null, zbuf = null;
 let index = null;        // 解析后的索引数据
 let name = null;
-let dataSource = 'server';   // 'server' 服务器1(发原始pcd) | 'server2' 服务器2(发预生成pcdi) | 'import' 本地导入 (HUD 明确标出)
-let server2 = false;         // true: 服务器2 (服务端直接发预生成 .pcdi, 客户端直接用)
+let dataSource = 'server';   // 'server' 全量下载(发原始pcd) | 'processed' 处理后下载(发预生成pcdi) | 'import' 本地导入 (HUD 明确标出)
+let loadMode = 'full';       // 'full' 全量下载 | 'processed' 处理后下载
+let abortCtrl = null;        // 取消加载: 当前 fetch 的 AbortController
+let loadToken = 0;           // 加载代次: 取消/新加载后旧流程立刻作废
+let serverAddr = '';         // 服务器地址 (仅页面内保存)
 let srcFileBytes = 0;         // 当前原始 pcd 文件大小 (字节)
 let lod = 0;             // 当前 LOD（0 最粗）
 let cam = { cx: 0, cy: 0, cz: 0, az: 0, el: 1.35, dist: 300000, fov: 55 };
@@ -448,7 +458,7 @@ function _updateHud() {
   const lv = index.levels[lod];
   const K = lv.kpt || 1;
   const b = index;
-  hud.innerHTML = `<b>${name}</b> ${Math.round(index.totalPoints / 1e4)} 万点${srcFileBytes ? ' (' + (srcFileBytes / 1048576).toFixed(1) + ' MB)' : ''} <span style="color:#35d0c0">[数据源:${dataSource === 'import' ? '本地导入' : (dataSource === 'server2' ? '服务器2' : '服务器')}]</span><br>` +
+  hud.innerHTML = `<b>${name}</b> ${Math.round(index.totalPoints / 1e4)} 万点${srcFileBytes ? ' (' + (srcFileBytes / 1048576).toFixed(1) + ' MB)' : ''} <span style="color:#35d0c0">[数据源:${dataSource === 'import' ? '本地导入' : (dataSource === 'processed' ? '服务器处理后' : '服务器全量')}]</span><br>` +
     `LOD${lod} ${lv.cellMm}mm 显示${pointsDrawn} 距${Math.round(cam.dist / 1000)}m` +
     (sec.on ? ` <b style="color:#ff9a3d">截面${sec.axis.toUpperCase()}</b>` : '');
 }
@@ -731,118 +741,120 @@ function updateSecCtl() {
   document.getElementById('secFlip').value = sec.flip;
 }
 
-// ---------------- 加载 (服务器 -> 全量下载原始 .pcd -> 浏览器本地体素化) ----------------
-async function loadFile(nm) {
-  name = nm;
+// ---------------- 加载 ----------------
+// 全量下载: 下载原始 .pcd -> 浏览器本地体素化; 处理后下载: 服务端直接发预生成 .pcdi (约 4.8MB)
+let curLoadAbort = null;   // 当前加载的 AbortController (取消加载用)
+
+function toastMsg(t) { const d = document.createElement("div"); d.textContent = t; d.style.cssText = "position:fixed;left:50%;top:14%;transform:translateX(-50%);z-index:99;background:rgba(10,16,24,.9);color:#dff0ff;padding:6px 14px;border-radius:8px;font-size:12px;border:1px solid rgba(90,140,220,.4)"; document.body.appendChild(d); setTimeout(() => d.remove(), 1800); }
+function setLoading(show, txt, pct) {
   const ld = document.getElementById('loading');
   const ldTxt = document.getElementById('ldTxt'), ldBar = document.getElementById('ldBar');
+  if (!show) { ld.classList.add('hide'); return; }
   ld.classList.remove('hide');
+  if (txt != null) ldTxt.textContent = txt;
+  if (pct != null) ldBar.style.width = pct + '%';
+}
+
+// 取消加载: 中断下载 (AbortController) + 作废旧代次 (本地体素化/建树进行中也会在之后被丢弃)
+function cancelLoading() {
+  if (curLoadAbort) { try { curLoadAbort.abort(); } catch (e) {} curLoadAbort = null; }
+  loadToken++;
+  setLoading(false);
+  setLoading(true, '已取消加载', 0);
+  setTimeout(() => { setLoading(false); }, 600);
+}
+
+async function loadFile(nm) {
+  name = nm;
+  const mode = loadMode;
+  const token = ++loadToken;
+  if (curLoadAbort) { try { curLoadAbort.abort(); } catch (e) {} }
+  const ctrl = new AbortController();
+  curLoadAbort = ctrl;
+  setLoading(true, '服务器：读取文件列表…', 2);
   try {
-    let pcdi, fileBytes;
-    if (server2) {
-      // 服务器2: 服务端直接发预生成好的 .pcdi (约 4.8MB), 浏览器直接用, 不做体素化
-      ldTxt.textContent = '服务器2：下载预生成 pcdi ' + nm + ' …'; ldBar.style.width = '3%';
-      const resp = await fetch(`/files/${encodeURIComponent(nm)}/pcdi2`);
-      if (!resp.ok) throw new Error('HTTP ' + resp.status);
-      const total = +(resp.headers.get('Content-Length') || 0);
-      const reader = resp.body && resp.body.getReader ? resp.body.getReader() : null;
-      if (reader) {
-        const chunks = []; let done = 0;
-        for (;;) {
-          const r = await reader.read();
-          if (r.done) break;
-          chunks.push(r.value); done += r.value.length;
-          if (total) {
-            ldTxt.textContent = '服务器2：下载预生成 pcdi … ' + (done / 1048576).toFixed(1) + '/' + (total / 1048576).toFixed(1) + ' MB';
-            ldBar.style.width = Math.min(70, 3 + done / total * 67) + '%';
-          }
+    const resp = await fetch(`/files/${encodeURIComponent(nm)}/${mode === 'processed' ? 'pcdi2' : 'pcd'}`, { signal: ctrl.signal });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const total = +(resp.headers.get('Content-Length') || 0);
+    const reader = resp.body && resp.body.getReader ? resp.body.getReader() : null;
+    let ab;
+    if (reader) {
+      const chunks = []; let done = 0;
+      for (;;) {
+        const r = await reader.read();
+        if (r.done) break;
+        if (token !== loadToken) return;          // 已取消/被新加载覆盖
+        chunks.push(r.value); done += r.value.length;
+        if (total) {
+          if (mode === 'processed') setLoading(true, '处理后下载：下载预生成 pcdi… ' + (done / 1048576).toFixed(1) + '/' + (total / 1048576).toFixed(1) + ' MB', Math.min(70, 3 + done / total * 67));
+          else setLoading(true, '全量下载：下载原始 pcd… ' + (done / 1048576).toFixed(0) + '/' + (total / 1048576).toFixed(0) + ' MB', Math.min(60, 3 + done / total * 57));
         }
-        const all = new Uint8Array(done); let o = 0;
-        for (const c of chunks) { all.set(c, o); o += c.length; }
-        pcdi = all.buffer;
-      } else {
-        pcdi = await resp.arrayBuffer();
       }
-      fileBytes = pcdi.byteLength;
-      dataSource = 'server2';
+      const all = new Uint8Array(done); let o = 0;
+      for (const c of chunks) { all.set(c, o); o += c.length; }
+      ab = all.buffer;
     } else {
-      ldTxt.textContent = '服务器：下载原始 pcd ' + nm + ' …'; ldBar.style.width = '3%';
-      const resp = await fetch(`/files/${encodeURIComponent(nm)}/pcd`);
-      if (!resp.ok) throw new Error('HTTP ' + resp.status);
-      const total = +(resp.headers.get('Content-Length') || 0);
-      const reader = resp.body && resp.body.getReader ? resp.body.getReader() : null;
-      let ab;
-      if (reader) {
-        const chunks = []; let done = 0;
-        for (;;) {
-          const r = await reader.read();
-          if (r.done) break;
-          chunks.push(r.value); done += r.value.length;
-          if (total) {
-            ldTxt.textContent = '服务器：下载原始 pcd … ' + (done / 1048576).toFixed(0) + '/' + (total / 1048576).toFixed(0) + ' MB';
-            ldBar.style.width = Math.min(60, 3 + done / total * 57) + '%';
-          }
-        }
-        const all = new Uint8Array(done); let o = 0;
-        for (const c of chunks) { all.set(c, o); o += c.length; }
-        ab = all.buffer;
-      } else {
-        ab = await resp.arrayBuffer();
-      }
-      ldTxt.textContent = '服务器 → 浏览器本地体素化（' + (ab.byteLength / 1048576).toFixed(0) + ' MB）…';
-      ldBar.style.width = '65%';
+      ab = await resp.arrayBuffer();
+    }
+    if (token !== loadToken) return;
+    let pcdi, fileBytes;
+    if (mode === 'processed') {
+      pcdi = ab; fileBytes = ab.byteLength;
+      dataSource = 'processed';
+    } else {
+      setLoading(true, '全量下载：浏览器本地体素化（' + (ab.byteLength / 1048576).toFixed(0) + ' MB）…', 65);
       await new Promise(r => setTimeout(r, 20));
+      if (token !== loadToken) return;
       pcdi = buildPcdiFromPcd(ab, (pct, msg) => {
-        ldTxt.textContent = '浏览器本地体素化 · ' + (msg || '');
-        ldBar.style.width = (65 + pct * 0.25) + '%';
+        if (token !== loadToken) return;
+        setLoading(true, '全量下载：浏览器本地体素化 · ' + (msg || ''), 65 + pct * 0.25);
       });
+      if (token !== loadToken) return;
       await new Promise(r => setTimeout(r, 10));
       fileBytes = ab.byteLength;
       dataSource = 'server';
     }
-    ldBar.style.width = '92%';
-    ldTxt.textContent = '解析索引… (' + (pcdi.byteLength / 1048576).toFixed(2) + 'MB)';
+    if (token !== loadToken) return;
+    setLoading(true, '解析索引… (' + (pcdi.byteLength / 1048576).toFixed(2) + 'MB)', 92);
     srcFileBytes = fileBytes;
     index = parsePcdi(pcdi);
     lod = index.levelCount - 1;
     fitView();
     render();            // 立即画一帧
-    // 再延迟几帧补画，兼容无头浏览器/后台标签页 rAF 延迟的情况
-    setTimeout(() => { if (index) { render(); ld.classList.add('hide'); } }, 300);
-    ld.classList.add('hide');
+    setTimeout(() => { if (token === loadToken && index) { render(); setLoading(false); } }, 300);
+    setLoading(false);
     dirty = true;
-    // 若当前不受 rAF 驱动（后台标签/无头），用定时器兜底刷新几次
     let guard = 0;
     const guardTimer = setInterval(() => {
       render();
       if (++guard > 12) clearInterval(guardTimer);
     }, 250);
   } catch (err) {
-    ldTxt.textContent = '加载失败: ' + err.message;
-    document.getElementById('ldBar').style.width = '100%';
+    if (token !== loadToken || (err && err.name === 'AbortError')) return;   // 取消导致的错误不提示
+    setLoading(true, '加载失败: ' + err.message, 100);
     console.error(err);
-    // 保留错误信息到 DOM 便于排查
     _lastError = (err && err.stack) ? err.stack : String(err);
   }
 }
 
 // 导入外部 pcd 文件 (数据源换成用户本地文件; 其余同样在浏览器本地: 建 pcdi 索引 + 渲染)
 async function importPcdFile(file) {
-  const ld = document.getElementById('loading');
-  const ldTxt = document.getElementById('ldTxt'), ldBar = document.getElementById('ldBar');
-  ld.classList.remove('hide');
+  const token = ++loadToken;
+  if (curLoadAbort) { try { curLoadAbort.abort(); } catch (e) {} curLoadAbort = null; }
+  setLoading(true, '本地导入：读取文件 ' + file.name + '（' + (file.size / 1048576).toFixed(1) + ' MB）…', 5);
   try {
-    ldTxt.textContent = '本地导入：读取文件 ' + file.name + '（' + (file.size / 1048576).toFixed(1) + ' MB）…'; ldBar.style.width = '5%';
     const buf = await file.arrayBuffer();
-    ldBar.style.width = '20%';
-    ldTxt.textContent = '浏览器本地体素化（' + (buf.byteLength / 1048576).toFixed(0) + 'MB）…';
+    if (token !== loadToken) return;
+    setLoading(true, '本地导入：浏览器本地体素化（' + (buf.byteLength / 1048576).toFixed(0) + 'MB）…', 20);
     await new Promise(r => setTimeout(r, 20));
+    if (token !== loadToken) return;
     const pcdi = buildPcdiFromPcd(buf, (pct, msg) => {
-      ldTxt.textContent = '本地体素化 · ' + (msg || '');
-      ldBar.style.width = (20 + pct * 0.7) + '%';
+      if (token !== loadToken) return;
+      setLoading(true, '本地导入：本地体素化 · ' + (msg || ''), 20 + pct * 0.7);
     });
+    if (token !== loadToken) return;
     await new Promise(r => setTimeout(r, 10));
-    ldTxt.textContent = '解析索引… (' + (pcdi.byteLength / 1048576).toFixed(2) + 'MB)';
+    setLoading(true, '解析索引… (' + (pcdi.byteLength / 1048576).toFixed(2) + 'MB)', 92);
     srcFileBytes = buf.byteLength;
     index = parsePcdi(pcdi);
     name = file.name;
@@ -850,8 +862,8 @@ async function importPcdFile(file) {
     lod = index.levelCount - 1;
     fitView();
     render();
-    setTimeout(() => { if (index) { render(); ld.classList.add('hide'); } }, 300);
-    ld.classList.add('hide');
+    setTimeout(() => { if (token === loadToken && index) { render(); setLoading(false); } }, 300);
+    setLoading(false);
     dirty = true;
     let guard = 0;
     const guardTimer = setInterval(() => {
@@ -859,8 +871,8 @@ async function importPcdFile(file) {
       if (++guard > 12) clearInterval(guardTimer);
     }, 250);
   } catch (err) {
-    ldTxt.textContent = '导入失败: ' + err.message;
-    document.getElementById('ldBar').style.width = '100%';
+    if (token !== loadToken) return;
+    setLoading(true, '导入失败: ' + err.message, 100);
     console.error(err);
     _lastError = (err && err.stack) ? err.stack : String(err);
   }
@@ -881,15 +893,17 @@ async function boot() {
     sel.appendChild(o);
   }
   sel.onchange = () => loadFile(sel.value);
-  const btnS2 = document.getElementById('btnServer2');
-  if (btnS2) {
-    btnS2.onclick = () => {
-      server2 = !server2;
-      btnS2.classList.toggle('on', server2);
-      btnS2.textContent = server2 ? '服务器1' : '服务器2';
-      if (sel.value) loadFile(sel.value);   // 切换后按当前文件重载
-    };
-  }
+  // 全量下载 / 处理后下载: 选下载方式并立即按该方式加载当前文件
+  const btnFull = document.getElementById('btnFull');
+  const btnProc = document.getElementById('btnProcessed');
+  const btnStop = document.getElementById('btnStop');
+  document.getElementById('btnServerAddr').onclick = () => {
+    const v = prompt('服务器地址（IP:端口）', serverAddr || location.host);
+    if (v != null) { serverAddr = v.trim(); toastMsg('服务器地址已保存: ' + serverAddr); }
+  };
+  btnFull.onclick = () => { loadMode = 'full'; btnFull.classList.add('on'); btnProc.classList.remove('on'); if (sel.value) loadFile(sel.value); };
+  btnProc.onclick = () => { loadMode = 'processed'; btnProc.classList.add('on'); btnFull.classList.remove('on'); if (sel.value) loadFile(sel.value); };
+  btnStop.onclick = () => cancelLoading();
   window.addEventListener('resize', () => { resize(); });
   if (window.__AUTO_FILE__) {
     for (let i = 0; i < files.length; i++) if (files[i].name === window.__AUTO_FILE__) sel.selectedIndex = i;
