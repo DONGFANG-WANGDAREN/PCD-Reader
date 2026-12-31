@@ -357,7 +357,7 @@ function localReadNode(nodeIdx, lod, want) {
   const dv = new DataView(localIndex.data.buffer, localIndex.data.byteOffset, localIndex.data.byteLength);
   const base = nd.offset + startPt * 8;
   let o = 0;
-  // C++ octree_index.cpp 编码为 u64: dx<<48|dy<<32|dz<<16|rgb16, 小端写入 => hi=(dz<<16)|rgb, lo=(dy<<16)|dx;
+  // C++ octree_index.cpp 编码为 u64: dx<<48|dy<<32|dz<<16|rgb16, 小端写入 => hi=(dz<<16)|rgb, lo=(dx<<16)|dy;
   // JS buildOctreeFromPcd 编码为 hi=(dx<<16)|dy, lo=(dz<<16)|c。两种布局都要兼容 (PCD2 字段布局标记)
   const cppLayout = localIndex.cppLayout === true;
   for (let i = 0; i < n; i += step) {
@@ -365,8 +365,10 @@ function localReadNode(nodeIdx, lod, want) {
     const hi = dv.getUint32(off, true), lo = dv.getUint32(off + 4, true);
     let dx, dy, dz, c;
     if (cppLayout) {
-      // C++ 小端 8B [rgb16][dz16][dy16][dx16]: hi=(dz<<16)|rgb, lo=(dy<<16)|dx
-      dz = (hi >>> 16) & 0xFFFF; c = hi & 0xFFFF; dy = (lo >>> 16) & 0xFFFF; dx = lo & 0xFFFF;
+      // C++ 小端 u64 (dx<<48|dy<<32|dz<<16|rgb):
+      //   hi = getUint32(off)   = (dz<<16)|rgb  => dz=hi>>>16, c=hi&0xFFFF
+      //   lo = getUint32(off+4) = (dx<<16)|dy   => dx=lo>>>16, dy=lo&0xFFFF
+      dz = (hi >>> 16) & 0xFFFF; c = hi & 0xFFFF; dx = (lo >>> 16) & 0xFFFF; dy = lo & 0xFFFF;
     } else {
       dx = (hi >>> 16) & 0xFFFF; dy = hi & 0xFFFF; dz = (lo >>> 16) & 0xFFFF; c = lo & 0xFFFF;
     }
@@ -1051,7 +1053,7 @@ function unpackOctreePack(buf) {
     for (const c of nd.children) if (c !== 0xFFFFFFFF) { leaf = false; break; }
     if (leaf) leafIds.push(nd.i);
   }
-  // pack 来自 C++ octree_index 缓存: 点编码布局为 hi=(dz<<16)|rgb, lo=(dy<<16)|dx
+  // pack 来自 C++ octree_index 缓存: 点编码布局为 hi=(dz<<16)|rgb, lo=(dx<<16)|dy
   return { bounds, levelCount: 6, nodes, leafIds, data, nodesBytes, pointCount, cppLayout: true };
 }
 
