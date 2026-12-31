@@ -125,3 +125,9 @@ cd PCD2/android && ./gradlew assembleDebug
 ## 许可证
 
 本项目采用 [Apache License 2.0](LICENSE)。
+
+### 八叉树硬件要求 & 检测 App
+
+八叉树（PCD2）对手机要求更高：建议 **6GB+ 内存**、中端以上 CPU；原始 pcd 252MB + 节点 ~500MB，手机本地建树约 21 秒、每帧渲染 40 万点。低配机建议用 PCD1（体素，~4.8MB 索引）。
+
+`PCD HardTest/android` 是「PCD 硬件检测」App：**不需要 pcd 文件**，测 CPU 单/多线程、内存带宽、磁盘读写、40 万点渲染一帧耗时与内存容量，只给出结论 **PCD2（八叉树）** 或 **PCD1（体素）**。
