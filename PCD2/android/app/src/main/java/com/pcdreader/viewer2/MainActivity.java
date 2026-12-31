@@ -98,6 +98,7 @@ public class MainActivity extends Activity {
     private PcdServerClient.CancelSignal cancelSig = null;   // 取消加载信号
     private boolean indexLoading = false;
     private boolean suppressSpinnerLoad = false;
+    private long spinnerAdapterSetAt = 0;   // 最近一次 setAdapter 的时间: 之后短时间内的 onItemSelected 是程序触发的, 不加载
     private LinearLayout sectionPanel;
     private SeekBar secSeek, secFlip;
     private final Button[] axisBtns = new Button[3];
@@ -361,8 +362,11 @@ public class MainActivity extends Activity {
         fileSpinner.setPadding(dp(6), dp(4), dp(6), dp(4));
         fileSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                if (suppressSpinnerLoad) return;   // 只刷新列表(不加载)时忽略
+                // 只有用户下拉手动选文件才加载; 程序 setAdapter (保存地址后刷新列表等) 触发的回调一律不加载
+                if (suppressSpinnerLoad) return;
                 if (indexLoading || octLocalLoading) return;
+                if (System.currentTimeMillis() - spinnerAdapterSetAt < 1500) return;
+                if (fileName == null || fileName.isEmpty()) return;   // 未点下载按钮前不自动加载
                 if (position >= 0 && position < fileNames.size()) {
                     String f = fileNames.get(position);
                     if (!f.equals(fileName)) loadFile(f);
@@ -709,7 +713,7 @@ public class MainActivity extends Activity {
         meta = null;
         fileName = "";
         fileNames.clear();
-        if (fileSpinner != null) fileSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, new ArrayList<String>()));
+        if (fileSpinner != null) { spinnerAdapterSetAt = System.currentTimeMillis(); fileSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, new ArrayList<String>())); }
         if (renderView != null) {
             renderView.clearImage();
             renderView.invalidate();
@@ -916,6 +920,7 @@ public class MainActivity extends Activity {
         ArrayAdapter<String> ad = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, new ArrayList<String>());
         ad.add(label);
         ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinnerAdapterSetAt = System.currentTimeMillis();
         fileSpinner.setAdapter(ad);
     }
 
@@ -955,6 +960,7 @@ public class MainActivity extends Activity {
                         ad.add(fi.name + "  (" + (fi.size / 1048576) + "MB)");
                     }
                     ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+                    spinnerAdapterSetAt = System.currentTimeMillis();
                     fileSpinner.setAdapter(ad);
                     fileSpinner.post(() -> suppressSpinnerLoad = false);
                     if (list.isEmpty()) {
