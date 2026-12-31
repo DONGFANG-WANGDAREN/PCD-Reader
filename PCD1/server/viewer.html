@@ -67,6 +67,7 @@
   <div class="panel">
     <select id="fileSel" style="width:100%"></select>
     <button id="btnImportPcd" style="width:100%">导入 pcd 文件</button>
+    <button id="btnServer2" style="width:100%">服务器2</button>
     <input id="pcdFileInput" type="file" accept=".pcd" style="display:none">
     <div class="grid2">
       <button id="btnTop">俯视</button>
@@ -129,7 +130,8 @@ let W = 1, H = 1, dpr = 1;
 let imgData = null, imgData32 = null, pix32 = null, zbuf = null;
 let index = null;        // 解析后的索引数据
 let name = null;
-let dataSource = 'server';   // 'server' 服务器 | 'import' 本地导入 (HUD 明确标出)
+let dataSource = 'server';   // 'server' 服务器1(发原始pcd) | 'server2' 服务器2(发预生成pcdi) | 'import' 本地导入 (HUD 明确标出)
+let server2 = false;         // true: 服务器2 (服务端直接发预生成 .pcdi, 客户端直接用)
 let srcFileBytes = 0;         // 当前原始 pcd 文件大小 (字节)
 let lod = 0;             // 当前 LOD（0 最粗）
 let cam = { cx: 0, cy: 0, cz: 0, az: 0, el: 1.35, dist: 300000, fov: 55 };
@@ -446,7 +448,7 @@ function _updateHud() {
   const lv = index.levels[lod];
   const K = lv.kpt || 1;
   const b = index;
-  hud.innerHTML = `<b>${name}</b> ${Math.round(index.totalPoints / 1e4)} 万点${srcFileBytes ? ' (' + (srcFileBytes / 1048576).toFixed(1) + ' MB)' : ''} <span style="color:#35d0c0">[数据源:${dataSource === 'import' ? '本地导入' : '服务器'}]</span><br>` +
+  hud.innerHTML = `<b>${name}</b> ${Math.round(index.totalPoints / 1e4)} 万点${srcFileBytes ? ' (' + (srcFileBytes / 1048576).toFixed(1) + ' MB)' : ''} <span style="color:#35d0c0">[数据源:${dataSource === 'import' ? '本地导入' : (dataSource === 'server2' ? '服务器2' : '服务器')}]</span><br>` +
     `LOD${lod} ${lv.cellMm}mm 显示${pointsDrawn} 距${Math.round(cam.dist / 1000)}m` +
     (sec.on ? ` <b style="color:#ff9a3d">截面${sec.axis.toUpperCase()}</b>` : '');
 }
@@ -736,42 +738,72 @@ async function loadFile(nm) {
   const ldTxt = document.getElementById('ldTxt'), ldBar = document.getElementById('ldBar');
   ld.classList.remove('hide');
   try {
-    ldTxt.textContent = '服务器：下载原始 pcd ' + nm + ' …'; ldBar.style.width = '3%';
-    const resp = await fetch(`/files/${encodeURIComponent(nm)}/pcd`);
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
-    const total = +(resp.headers.get('Content-Length') || 0);
-    const reader = resp.body && resp.body.getReader ? resp.body.getReader() : null;
-    let ab;
-    if (reader) {
-      const chunks = []; let done = 0;
-      for (;;) {
-        const r = await reader.read();
-        if (r.done) break;
-        chunks.push(r.value); done += r.value.length;
-        if (total) {
-          ldTxt.textContent = '服务器：下载原始 pcd … ' + (done / 1048576).toFixed(0) + '/' + (total / 1048576).toFixed(0) + ' MB';
-          ldBar.style.width = Math.min(60, 3 + done / total * 57) + '%';
+    let pcdi, fileBytes;
+    if (server2) {
+      // 服务器2: 服务端直接发预生成好的 .pcdi (约 4.8MB), 浏览器直接用, 不做体素化
+      ldTxt.textContent = '服务器2：下载预生成 pcdi ' + nm + ' …'; ldBar.style.width = '3%';
+      const resp = await fetch(`/files/${encodeURIComponent(nm)}/pcdi2`);
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const total = +(resp.headers.get('Content-Length') || 0);
+      const reader = resp.body && resp.body.getReader ? resp.body.getReader() : null;
+      if (reader) {
+        const chunks = []; let done = 0;
+        for (;;) {
+          const r = await reader.read();
+          if (r.done) break;
+          chunks.push(r.value); done += r.value.length;
+          if (total) {
+            ldTxt.textContent = '服务器2：下载预生成 pcdi … ' + (done / 1048576).toFixed(1) + '/' + (total / 1048576).toFixed(1) + ' MB';
+            ldBar.style.width = Math.min(70, 3 + done / total * 67) + '%';
+          }
         }
+        const all = new Uint8Array(done); let o = 0;
+        for (const c of chunks) { all.set(c, o); o += c.length; }
+        pcdi = all.buffer;
+      } else {
+        pcdi = await resp.arrayBuffer();
       }
-      const all = new Uint8Array(done); let o = 0;
-      for (const c of chunks) { all.set(c, o); o += c.length; }
-      ab = all.buffer;
+      fileBytes = pcdi.byteLength;
+      dataSource = 'server2';
     } else {
-      ab = await resp.arrayBuffer();
+      ldTxt.textContent = '服务器：下载原始 pcd ' + nm + ' …'; ldBar.style.width = '3%';
+      const resp = await fetch(`/files/${encodeURIComponent(nm)}/pcd`);
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const total = +(resp.headers.get('Content-Length') || 0);
+      const reader = resp.body && resp.body.getReader ? resp.body.getReader() : null;
+      let ab;
+      if (reader) {
+        const chunks = []; let done = 0;
+        for (;;) {
+          const r = await reader.read();
+          if (r.done) break;
+          chunks.push(r.value); done += r.value.length;
+          if (total) {
+            ldTxt.textContent = '服务器：下载原始 pcd … ' + (done / 1048576).toFixed(0) + '/' + (total / 1048576).toFixed(0) + ' MB';
+            ldBar.style.width = Math.min(60, 3 + done / total * 57) + '%';
+          }
+        }
+        const all = new Uint8Array(done); let o = 0;
+        for (const c of chunks) { all.set(c, o); o += c.length; }
+        ab = all.buffer;
+      } else {
+        ab = await resp.arrayBuffer();
+      }
+      ldTxt.textContent = '服务器 → 浏览器本地体素化（' + (ab.byteLength / 1048576).toFixed(0) + ' MB）…';
+      ldBar.style.width = '65%';
+      await new Promise(r => setTimeout(r, 20));
+      pcdi = buildPcdiFromPcd(ab, (pct, msg) => {
+        ldTxt.textContent = '浏览器本地体素化 · ' + (msg || '');
+        ldBar.style.width = (65 + pct * 0.25) + '%';
+      });
+      await new Promise(r => setTimeout(r, 10));
+      fileBytes = ab.byteLength;
+      dataSource = 'server';
     }
-    ldTxt.textContent = '服务器 → 浏览器本地体素化（' + (ab.byteLength / 1048576).toFixed(0) + ' MB）…';
-    ldBar.style.width = '65%';
-    await new Promise(r => setTimeout(r, 20));
-    const pcdi = buildPcdiFromPcd(ab, (pct, msg) => {
-      ldTxt.textContent = '浏览器本地体素化 · ' + (msg || '');
-      ldBar.style.width = (65 + pct * 0.25) + '%';
-    });
-    await new Promise(r => setTimeout(r, 10));
     ldBar.style.width = '92%';
     ldTxt.textContent = '解析索引… (' + (pcdi.byteLength / 1048576).toFixed(2) + 'MB)';
-    srcFileBytes = ab.byteLength;
+    srcFileBytes = fileBytes;
     index = parsePcdi(pcdi);
-    dataSource = 'server';
     lod = index.levelCount - 1;
     fitView();
     render();            // 立即画一帧
@@ -849,6 +881,15 @@ async function boot() {
     sel.appendChild(o);
   }
   sel.onchange = () => loadFile(sel.value);
+  const btnS2 = document.getElementById('btnServer2');
+  if (btnS2) {
+    btnS2.onclick = () => {
+      server2 = !server2;
+      btnS2.classList.toggle('on', server2);
+      btnS2.textContent = server2 ? '服务器1' : '服务器2';
+      if (sel.value) loadFile(sel.value);   // 切换后按当前文件重载
+    };
+  }
   window.addEventListener('resize', () => { resize(); });
   if (window.__AUTO_FILE__) {
     for (let i = 0; i < files.length; i++) if (files[i].name === window.__AUTO_FILE__) sel.selectedIndex = i;

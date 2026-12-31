@@ -320,6 +320,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
 
+    def _send_range_file(self, path, start, end, size):
+        """发送本地文件 [start,end] 区间 (支持 Range); 用于原始 pcd 与服务器2 的预生成索引"""
+        length = end - start + 1
+        self.send_response(206 if start > 0 else 200)
+        self.send_header('Content-Type', 'application/octet-stream')
+        self.send_header('Content-Length', str(length))
+        self.send_header('Accept-Ranges', 'bytes')
+        self.send_header('Access-Control-Allow-Origin', '*')
+        if start > 0 or end < size - 1:
+            self.send_header('Content-Range', 'bytes %d-%d/%d' % (start, end, size))
+        self.end_headers()
+        try:
+            with open(path, 'rb') as f:
+                f.seek(start)
+                left = length
+                while left > 0:
+                    chunk = f.read(min(1024 * 1024, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            pass
+
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_header('Access-Control-Allow-Origin', '*')
@@ -400,32 +424,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         except Exception:
                             start, end = 0, size - 1
                     length = end - start + 1
-                    self.send_response(206 if start > 0 else 200)
-                    self.send_header('Content-Type', 'application/octet-stream')
-                    self.send_header('Content-Length', str(length))
-                    self.send_header('Accept-Ranges', 'bytes')
-                    self.send_header('Access-Control-Allow-Origin', '*')
-                    if start > 0 or end < size - 1:
-                        self.send_header('Content-Range', 'bytes %d-%d/%d' % (start, end, size))
-                    self.end_headers()
-                    try:
-                        with open(p, 'rb') as f:
-                            f.seek(start)
-                            left = length
-                            while left > 0:
-                                chunk = f.read(min(1024 * 1024, left))
-                                if not chunk:
-                                    break
-                                self.wfile.write(chunk)
-                                left -= len(chunk)
-                    except (BrokenPipeError, ConnectionResetError, TimeoutError):
-                        pass
+                    self._send_range_file(p, start, end, size)
                     return
                 if action == 'pcdi':
                     idx, m = self.registry.ensure_index(name)
                     body = self.registry.pcdi_bytes(name, idx)
                     self.send_bytes(body, 'application/octet-stream', {
                         'Content-Disposition': 'attachment; filename="%s.pcdi"' % name})
+                    return
+                if action == 'pcdi2':
+                    # 服务器2: 直接发预生成好的 .pcdi (约 4.8MB, 服务端不做体素化)
+                    # 只读 PCD1/cache/{md5(name)}_name.pcdi; 不存在返回 404
+                    idx, m = self.registry.ensure_index(name)
+                    fp = self.registry.cache_path(name)
+                    size2 = os.path.getsize(fp)
+                    start2, end2 = 0, size2 - 1
+                    rng2 = self.headers.get('Range')
+                    if rng2 and rng2.startswith('bytes='):
+                        try:
+                            a2, b2 = rng2[6:].split('-', 1)
+                            start2 = int(a2) if a2 else 0
+                            end2 = int(b2) if b2 else size2 - 1
+                            if end2 >= size2: end2 = size2 - 1
+                        except Exception:
+                            start2, end2 = 0, size2 - 1
+                    self._send_range_file(fp, start2, end2, size2)
                     return
                 if action == 'points':
                     lod = int(qs.get('lod', ['0'])[0])

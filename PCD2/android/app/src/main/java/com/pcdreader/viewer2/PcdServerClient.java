@@ -98,6 +98,12 @@ public class PcdServerClient {
     /** 下载原始 .pcd, 带字节/速度回调 (每 ~200ms 回调一次) */
     public static void downloadPcd(String host, int port, String name, File dest,
                                    ProgressListener listener, BytesListener blistener) throws Exception {
+        downloadPcd(host, port, name, dest, listener, blistener, null);
+    }
+
+    public static void downloadPcd(String host, int port, String name, File dest,
+                                   ProgressListener listener, BytesListener blistener,
+                                   CancelSignal cancel) throws Exception {
         URL url = new URL("http://" + host + ":" + port + "/files/" + enc(name) + "/pcd");
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setConnectTimeout(8000);
@@ -113,6 +119,7 @@ public class PcdServerClient {
             long t0 = System.currentTimeMillis(), lastCb = 0;
             int n;
             while ((n = in.read(buf)) > 0) {
+                if (cancel != null && cancel.isCancelled()) throw new CancelledException();
                 out.write(buf, 0, n);
                 done += n;
                 if (total > 0) {
@@ -128,8 +135,14 @@ public class PcdServerClient {
                     }
                 }
             }
+        } catch (java.io.InterruptedIOException ie) {
+            if (dest.exists()) dest.delete();
+            throw new CancelledException();
+        } catch (Exception e) {
+            if (cancel != null && cancel.isCancelled()) { if (dest.exists()) dest.delete(); throw new CancelledException(); }
+            throw e;
         }
-        if (total > 0 && dest.length() != total) throw new IOException("pcd 不完整");
+        if (total > 0 && dest.length() != total) { dest.delete(); throw new IOException("pcd 不完整"); }
     }
 
     /** 下载 nodes.bin 到 dest (本地切割模式: 只下一次, 后续所有查询/读点都在手机本地)。
@@ -162,6 +175,53 @@ public class PcdServerClient {
             }
         }
         if (total > 0 && dest.length() != total) throw new IOException("nodes.bin 不完整");
+    }
+
+    /** 服务器2: 下载服务端预打包好的八叉树 (header + nodes.bin 合一, 约 500MB), 客户端直接用; 带字节/速度回调 */
+    public static void downloadOctPack(String host, int port, String name, File dest,
+                                       BytesListener blistener) throws Exception {
+        downloadOctPack(host, port, name, dest, blistener, null);
+    }
+
+    public static void downloadOctPack(String host, int port, String name, File dest,
+                                       BytesListener blistener, CancelSignal cancel) throws Exception {
+        URL url = new URL("http://" + host + ":" + port + "/octree/" + enc(name) + "/pack");
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setConnectTimeout(8000);
+        conn.setReadTimeout(600000);
+        int code = conn.getResponseCode();
+        if (code != 200) throw new IOException("HTTP " + code + "（服务器2需要该文件已有预生成八叉树缓存）");
+        long total = conn.getContentLengthLong();
+        File tmp = new File(dest.getParentFile(), dest.getName() + ".part");
+        try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(tmp)) {
+            byte[] buf = new byte[256 * 1024];
+            long done = 0;
+            long t0 = System.currentTimeMillis(), lastCb = 0;
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                if (cancel != null && cancel.isCancelled()) throw new CancelledException();
+                out.write(buf, 0, n);
+                done += n;
+                if (blistener != null) {
+                    long now = System.currentTimeMillis();
+                    if (now - lastCb >= 200 || (total > 0 && done >= total)) {
+                        lastCb = now;
+                        double sec = Math.max(0.001, (now - t0) / 1000.0);
+                        blistener.onProgress(done, total, done / sec);
+                    }
+                }
+            }
+        } catch (java.io.InterruptedIOException ie) {
+            tmp.delete();
+            throw new CancelledException();
+        } catch (Exception e) {
+            tmp.delete();
+            if (cancel != null && cancel.isCancelled()) throw new CancelledException();
+            throw e;
+        }
+        if (total > 0 && tmp.length() != total) { tmp.delete(); throw new IOException("八叉树包不完整"); }
+        if (dest.exists()) dest.delete();
+        if (!tmp.renameTo(dest)) throw new IOException("无法保存八叉树包");
     }
 
     public static OctInfo octInfo(String host, int port, String name) throws Exception {
@@ -364,6 +424,24 @@ public class PcdServerClient {
         }
         if (dest.exists()) dest.delete();
         if (!tmp.renameTo(dest)) throw new IOException("无法保存索引文件");
+    }
+
+    /** 取消信号: 外部置 cancelled + 中断下载线程 (Thread.interrupt) 时, read 立刻抛 InterruptedIOException */
+    public static class CancelSignal {
+        private volatile boolean cancelled;
+        private volatile Thread thread;
+        public void attach(Thread t) { thread = t; }
+        public boolean isCancelled() { return cancelled; }
+        public void cancel() {
+            cancelled = true;
+            Thread t = thread;
+            if (t != null) t.interrupt();
+        }
+    }
+
+    /** 下载/建索引被用户取消 */
+    public static class CancelledException extends Exception {
+        public CancelledException() { super("已取消"); }
     }
 
     public interface ProgressListener { void onPercent(int percent); }

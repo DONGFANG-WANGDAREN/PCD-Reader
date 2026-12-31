@@ -93,8 +93,11 @@ public class MainActivity extends Activity {
     private TextView hudView;
     private TextView statusView;
     private Spinner fileSpinner;
-    private Button btnSection, btnTop, btnReset, btnServer, btnReload, btnImportPcd;
+    private Button btnSection, btnTop, btnReset, btnServer, btnReload, btnImportPcd, btnFull, btnProcessed, btnCancelLoad;
+    private String loadMode = "full";          // "full" 全量下载(发原始pcd,手机建树) | "processed" 服务器处理后下载(直接发预打包八叉树)
+    private PcdServerClient.CancelSignal cancelSig = null;   // 取消加载信号
     private boolean indexLoading = false;
+    private boolean suppressSpinnerLoad = false;
     private LinearLayout sectionPanel;
     private SeekBar secSeek, secFlip;
     private final Button[] axisBtns = new Button[3];
@@ -163,11 +166,13 @@ public class MainActivity extends Activity {
 
     // ===== 上一次选择的外部数据 (只存在本次会话, 每次重新打开 App 都清空) =====
     private String lastServerFile = "";   // 本次会话上次选的服务器文件
+    private String lastLoadMode = "full"; // 上次选的下载方式: full / processed (重新加载沿用)
     private boolean lastWasImport = false; // 本次会话上次选的是本地导入
 
     private void clearLastExternal() {
         lastSource = "";
         lastServerFile = "";
+        lastLoadMode = "full";
         lastImportFile = null;
         importedName = "";
         lastWasImport = false;
@@ -181,6 +186,7 @@ public class MainActivity extends Activity {
     private void saveLastServer(String name) {
         lastSource = "server"; lastWasImport = false;
         lastServerFile = name;
+        lastLoadMode = loadMode;   // 记住这次是 全量下载 还是 服务器处理后下载
     }
 
     // ===== 点位存取 =====
@@ -355,6 +361,8 @@ public class MainActivity extends Activity {
         fileSpinner.setPadding(dp(6), dp(4), dp(6), dp(4));
         fileSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (suppressSpinnerLoad) return;   // 只刷新列表(不加载)时忽略
+                if (indexLoading || octLocalLoading) return;
                 if (position >= 0 && position < fileNames.size()) {
                     String f = fileNames.get(position);
                     if (!f.equals(fileName)) loadFile(f);
@@ -364,8 +372,9 @@ public class MainActivity extends Activity {
         });
         panel.addView(fileSpinner, lp(dp(150), dp(44), dp(3)));
 
-        // 两列网格: 服务器 | 俯视 | 截面 | 重置 | 标点 | 清点
-        btnServer = makeBtn("服务器");
+        // 两列网格: 服务器地址 | 俯视 | 截面 | 重置 | 标点 | 清点
+        btnServer = makeBtn("服务器地址");
+        btnServer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         btnServer.setOnClickListener(v -> showServerDialog());
         btnTop = makeBtn("俯视");
         btnTop.setOnClickListener(v -> { setTopView(); });
@@ -412,6 +421,23 @@ public class MainActivity extends Activity {
         rowD.addView(btnReload, lp(dp(68), dp(40), dp(3)));
         rowD.addView(btnImportPcd, lp(dp(68), dp(40), dp(3)));
         panel.addView(rowD, new LinearLayout.LayoutParams(dp(150), dp(43)));
+        // 全量下载(原始 pcd, 手机建树) | 服务器处理后下载(预打包八叉树)
+        btnFull = makeBtn("全量下载");
+        btnFull.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        btnFull.setOnClickListener(v -> startLoadMode("full"));
+        btnProcessed = makeBtn("处理后下载");
+        btnProcessed.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        btnProcessed.setOnClickListener(v -> startLoadMode("processed"));
+        LinearLayout rowE = new LinearLayout(this);
+        rowE.setOrientation(LinearLayout.HORIZONTAL);
+        rowE.addView(btnFull, lp(dp(68), dp(40), dp(3)));
+        rowE.addView(btnProcessed, lp(dp(68), dp(40), dp(3)));
+        panel.addView(rowE, new LinearLayout.LayoutParams(dp(150), dp(43)));
+        btnCancelLoad = makeBtn("取消加载");
+        btnCancelLoad.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        btnCancelLoad.setOnClickListener(v -> cancelLoading());
+        panel.addView(btnCancelLoad, lp(dp(150), dp(30), dp(3)));
+        btnFull.setSelected(true);
 
         // 点大小滑条 0.3x ~ 2.0x
         LinearLayout dotRow = new LinearLayout(this);
@@ -439,7 +465,7 @@ public class MainActivity extends Activity {
         });
         dotRow.addView(dotSeek, new LinearLayout.LayoutParams(dp(106), dp(36)));
         panel.addView(dotRow, lp(dp(150), dp(38), dp(3)));
-        for (Button b : new Button[]{btnServer, btnTop, btnSection, btnReset, btnMark, btnClearMarks, btnReload, btnImportPcd}) b.setPadding(0, 0, 0, 0);
+        for (Button b : new Button[]{btnServer, btnFull, btnProcessed, btnCancelLoad, btnTop, btnSection, btnReset, btnMark, btnClearMarks, btnReload, btnImportPcd}) b.setPadding(0, 0, 0, 0);
 
         // 底部截面面板
         sectionPanel = new LinearLayout(this);
@@ -557,6 +583,98 @@ public class MainActivity extends Activity {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
     }
 
+    // 取消加载: 强制中断当前下载/建树/解包/导入复制 (无论服务器下载还是本地导入)
+    private void cancelLoading() {
+        if (cancelSig != null) cancelSig.cancel();
+        indexLoading = false;
+        octLocalLoading = false;
+        if (btnReload != null) btnReload.setEnabled(true);
+        hideStatus();
+        if (!indexLoaded) { clearDisplay(); }
+        toast("已取消加载");
+    }
+
+    // 全量/服务器处理后下载: 先确认文件 (刷新文件列表后按 loadMode 加载首个文件)
+    private void startLoadCurrent() {
+        if (indexLoading || octLocalLoading) { toast("正在加载中…"); return; }
+        indexLoading = true;
+        if (btnReload != null) btnReload.setEnabled(false);
+        refreshFiles(true);
+    }
+
+    // 点 全量下载 / 服务器处理后下载: 切到该下载方式并立即加载当前文件 (没有文件名则先拉文件列表)
+    private void startLoadMode(String mode) {
+        loadMode = mode;
+        if (btnFull != null) btnFull.setSelected("full".equals(mode));
+        if (btnProcessed != null) btnProcessed.setSelected("processed".equals(mode));
+        if (indexLoading || octLocalLoading) { toast("正在加载中…"); return; }
+        String nm = !lastServerFile.isEmpty() ? lastServerFile : fileName;
+        if (nm != null && !nm.isEmpty()) {
+            reloadCurrentFile();
+        } else {
+            startLoadCurrent();
+        }
+    }
+
+    // 按当前下载方式重载当前文件
+    private void reloadCurrentFile() {
+        String nm = lastServerFile.isEmpty() ? fileName : lastServerFile;
+        if (nm == null || nm.isEmpty()) return;
+        indexLoading = true;
+        if (btnReload != null) btnReload.setEnabled(false);
+        octCamKey = 0; localOct = null; octInteracting = false; octQuerying = false;
+        clearDisplay();
+        fileName = nm;
+        loadFromNetwork(nm);
+    }
+
+    // 服务器处理后下载: 服务端处理好的八叉树, 客户端按视锥"加载什么就下载什么"
+    //   (旧方式: GET /octree/<name>/info -> /query -> /nodes_batch 只下当前视野需要的节点, 每批几十 MB; 不落盘 500MB)
+    private void loadProcessedPack(final String name) { loadServerProcessed(name); }
+
+    private void loadServerProcessed(final String name) {
+        if (octLocalLoading) return;
+        octLocalLoading = true;
+        final PcdServerClient.CancelSignal sig = new PcdServerClient.CancelSignal();
+        cancelSig = sig;
+        showStatus("服务器处理后下载：获取八叉树索引 " + name + " …", true);
+        new Thread(() -> {
+            sig.attach(Thread.currentThread());
+            try {
+                final PcdServerClient.OctInfo info = PcdServerClient.octInfo(host, port, name);
+                if (sig.isCancelled()) throw new PcdServerClient.CancelledException();
+                ui.post(() -> {
+                    if (sig.isCancelled()) { if (cancelSig == sig) cancelSig = null; return; }
+                    localOct = null; octLocalLoading = false;
+                    octModeSel = MODE_SERVER;
+                    octInfo = info;
+                    octLoaded.clear(); octLoadedCount = 0;
+                    octQueryLod = 0; octQueryUsed = 0; octQueryVisible = 0;
+                    float[] b = new float[6];
+                    for (int i = 0; i < 6; i++) b[i] = (float) info.bounds[i];
+                    nativeOctInit(b);     // 八叉树包围盒 + octMode(服务端按需下发)
+                    indexLoaded = true;
+                    meta = null;
+                    octCamKey = 0;        // 强制触发一次视锥查询
+                    importedSource = false; importedName = "";
+                    fileName = name;
+                    lastSource = "server";
+                    saveLastServer(name);
+                    renderView.onIndexLoaded();
+                    updateHud();
+                    hideStatus();
+                    finishLoading();
+                });
+            } catch (PcdServerClient.CancelledException ce) {
+                octLocalLoading = false;
+                ui.post(() -> { if (cancelSig == sig) { cancelSig = null; showStatus("已取消加载", false); finishLoading(); } });
+            } catch (Exception e) {
+                octLocalLoading = false;
+                ui.post(() -> { if (sig.isCancelled()) { showStatus("已取消加载", false); } else { showStatus("加载失败: " + e.getMessage(), false); } finishLoading(); });
+            }
+        }).start();
+    }
+
     private void showServerDialog() {
         EditText et = new EditText(this);
         et.setInputType(InputType.TYPE_CLASS_TEXT);
@@ -566,7 +684,7 @@ public class MainActivity extends Activity {
         box.setPadding(dp(20), dp(8), dp(20), 0);
         box.addView(et, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         new AlertDialog.Builder(this)
-                .setTitle("电脑端服务地址（IP:端口）")
+                .setTitle("服务器地址（IP:端口）")
                 .setView(box)
                 .setPositiveButton("确定", (d, w) -> {
                     String s = et.getText().toString().trim();
@@ -577,11 +695,8 @@ public class MainActivity extends Activity {
                     } else if (!s.isEmpty()) host = s;
                     getSharedPreferences("pcd", MODE_PRIVATE).edit()
                             .putString("host", host).putInt("port", port).apply();
-                    clearDisplay();
-                    // 改完地址直接作为"数据来源 1：服务器"去加载
-                    indexLoading = true;
-                    if (btnReload != null) btnReload.setEnabled(false);
-                    refreshFiles(true);
+                    toast("服务器地址已保存: " + host + ":" + port);
+                    refreshFiles(false);   // 只刷新文件列表, 不自动加载
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -634,9 +749,12 @@ public class MainActivity extends Activity {
     private void importPcdFromUri(final Uri uri) {
         if (octLocalLoading) return;
         octLocalLoading = true;
+        final PcdServerClient.CancelSignal sig = new PcdServerClient.CancelSignal();
+        cancelSig = sig;
         clearDisplay();
         showStatus("本地导入：读取文件…", true);
         new Thread(() -> {
+            sig.attach(Thread.currentThread());
             try {
                 String display = "导入.pcd";
                 String real = null;
@@ -661,6 +779,7 @@ public class MainActivity extends Activity {
                     byte[] buf = new byte[256 * 1024]; int n;
                     long doneB = 0, lastCb = 0, t0 = System.currentTimeMillis();
                     while ((n = in.read(buf)) > 0) {
+                        if (sig.isCancelled()) throw new PcdServerClient.CancelledException();
                         out.write(buf, 0, n);
                         doneB += n;
                         long now = System.currentTimeMillis();
@@ -675,15 +794,25 @@ public class MainActivity extends Activity {
                 }
                 final String srcName = display;
                 srcFileBytes = dst.length();
-                runImportBuild(dst, srcName);
+                if (sig.isCancelled()) throw new PcdServerClient.CancelledException();
+                runImportBuild(dst, srcName, sig);
+            } catch (PcdServerClient.CancelledException ce) {
+                octLocalLoading = false;
+                ui.post(() -> { if (cancelSig == sig) { cancelSig = null; showStatus("已取消加载", false); finishLoading(); } });
             } catch (Exception e) {
                 octLocalLoading = false;
-                ui.post(() -> { showStatus("导入失败: " + e.getMessage(), false); finishLoading(); });
+                ui.post(() -> { if (sig.isCancelled()) { showStatus("已取消加载", false); } else { showStatus("导入失败: " + e.getMessage(), false); } finishLoading(); });
             }
         }).start();
     }
 
     private void runImportBuild(final File src, final String displayName) {
+        runImportBuild(src, displayName, null);
+    }
+
+    private void runImportBuild(final File src, final String displayName, final PcdServerClient.CancelSignal cSig) {
+        final PcdServerClient.CancelSignal sig = cSig != null ? cSig : new PcdServerClient.CancelSignal();
+        if (cSig == null) cancelSig = sig;
         srcFileBytes = src.length();
         final File dir = octDir("import");
         final File idxF = new File(dir, "index.bin");
@@ -696,14 +825,17 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             try {
                 boolean ok = nativeBuildLocal(src.getAbsolutePath(), dir.getAbsolutePath(), 4, 2000, this);
+                if (sig.isCancelled()) throw new PcdServerClient.CancelledException();
                 if (!ok) throw new Exception("导入文件建树失败");
                 LocalOctree lo = new LocalOctree();
                 lo.load(PcdServerClient.ByteArrayUtil.readAll(idxF.getAbsolutePath()), nodesF.getAbsolutePath());
                 final LocalOctree flo = lo;
                 ui.post(() -> {
+                    if (sig.isCancelled()) { if (cancelSig == sig) cancelSig = null; return; }
                     localOct = flo;
                     octLocalLoading = false;
                     octInfo = null;
+                    octModeSel = MODE_BUILD_ON_PHONE;
                     octLoaded.clear(); octLoadedCount = 0;
                     octQueryLod = 0; octQueryUsed = 0; octQueryVisible = 0;
                     float[] b = new float[6];
@@ -724,12 +856,17 @@ public class MainActivity extends Activity {
                     hideStatus();
                     finishLoading();
                 });
+            } catch (PcdServerClient.CancelledException ce) {
+                octLocalLoading = false;
+                ui.post(() -> { if (cancelSig == sig) { cancelSig = null; showStatus("已取消加载", false); finishLoading(); } });
             } catch (Exception e) {
                 octLocalLoading = false;
-                ui.post(() -> { showStatus("导入失败: " + e.getMessage(), false); finishLoading(); });
+                ui.post(() -> { if (sig.isCancelled()) { showStatus("已取消加载", false); } else { showStatus("导入失败: " + e.getMessage(), false); } finishLoading(); });
             }
         }).start();
     }
+
+
 
     // 重新加载: 只加载"本次会话中选择过的外部数据"(导入文件 或 服务器文件);
     // 没选过(含刚重新打开 App) -> toast, 不自动走服务器
@@ -758,6 +895,9 @@ public class MainActivity extends Activity {
             localOct = null;
             octInteracting = false;
             octQuerying = false;
+            loadMode = lastLoadMode;     // 重新加载沿用上次的 全量下载/服务器处理后下载
+            if (btnFull != null) btnFull.setSelected("full".equals(loadMode));
+            if (btnProcessed != null) btnProcessed.setSelected("processed".equals(loadMode));
             clearDisplay();
             fileName = lastServerFile;
             loadFromNetwork(lastServerFile);
@@ -806,6 +946,8 @@ public class MainActivity extends Activity {
             try {
                 List<PcdServerClient.FileInfo> list = PcdServerClient.listFiles(host, port);
                 ui.post(() -> {
+                    suppressSpinnerLoad = true;
+                    fileName = "";   // 只刷新列表: 之后点下载按钮再确定具体文件
                     fileNames.clear();
                     ArrayAdapter<String> ad = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, new ArrayList<String>());
                     for (PcdServerClient.FileInfo fi : list) {
@@ -814,16 +956,21 @@ public class MainActivity extends Activity {
                     }
                     ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
                     fileSpinner.setAdapter(ad);
+                    fileSpinner.post(() -> suppressSpinnerLoad = false);
                     if (list.isEmpty()) {
                         showStatus("服务器上没有 .pcd 文件", false);
                         finishLoading();
                     } else {
                         hideStatus();
                         if (autoLoad) {
+                            suppressSpinnerLoad = true;
                             fileName = list.get(0).name; // 直接加载，避免 setSelection 触发二次加载
                             loadFile(list.get(0).name);
+                            fileSpinner.post(() -> suppressSpinnerLoad = false);
                         } else {
-                            finishLoading();
+                            // 只刷新了文件列表: 用户选了文件或点「全量下载 / 处理后下载」才加载
+                            indexLoading = false;
+                            if (btnReload != null) btnReload.setEnabled(true);
                         }
                     }
                 });
@@ -849,6 +996,7 @@ public class MainActivity extends Activity {
     }
 
     private void loadFromNetwork(final String name) {
+        if ("processed".equals(loadMode)) { loadProcessedPack(name); return; }   // 服务器处理后下载: 服务端按需下发节点 (加载什么下什么)
         if (octModeSel == MODE_BUILD_ON_PHONE) { loadBuildOnPhone(name); return; }
         if (octModeSel == MODE_LOCAL_OCT) { loadLocalOctree(name); return; }
         showStatus("服务器：查询 " + name + " …", false);
@@ -888,33 +1036,40 @@ public class MainActivity extends Activity {
     private void loadBuildOnPhone(final String name) {
         if (octLocalLoading) return;
         octLocalLoading = true;
+        final PcdServerClient.CancelSignal sig = new PcdServerClient.CancelSignal();
+        cancelSig = sig;
         final File pf = pcdFile(name);
         final File dir = octDir(name);
         final File idxF = new File(dir, "index.bin");
         final File nodesF = new File(dir, "nodes.bin");
-        showStatus("服务器：下载原始点云 pcd…", true);
+        showStatus("全量下载：下载原始点云 pcd…", true);
         new Thread(() -> {
+            sig.attach(Thread.currentThread());
             try {
                 // 1) 原始 pcd: 每次真实全量下载 (不跳过不复用)
                 PcdServerClient.downloadPcd(host, port, name, pf, pct -> {
                     // 旧的百分比回调: 保持兼容 (字节回调会覆盖为更详细文本)
                 }, (done, total, bps) -> {
                     ui.post(() -> updateStatusBytes(done, total, bps));
-                });
+                }, sig);
+                if (sig.isCancelled()) throw new PcdServerClient.CancelledException();
                 srcFileBytes = pf.length();
                 // 2) 手机本地重新建八叉树 (dowload 后 pcd 已更新, 不复用旧树)
                 if (idxF.exists()) idxF.delete();
                 if (nodesF.exists()) nodesF.delete();
-                ui.post(() -> showStatus("手机本地建八叉树（深度4/基准2000点）…", true));
+                ui.post(() -> showStatus("全量下载：手机本地建八叉树（深度4/基准2000点）…", true));
                 boolean ok = nativeBuildLocal(pf.getAbsolutePath(), dir.getAbsolutePath(), 4, 2000, this);
+                if (sig.isCancelled()) throw new PcdServerClient.CancelledException();
                 if (!ok) throw new Exception("本地建树失败");
                 LocalOctree lo = new LocalOctree();
                 lo.load(PcdServerClient.ByteArrayUtil.readAll(idxF.getAbsolutePath()), nodesF.getAbsolutePath());
                 final LocalOctree flo = lo;
                 ui.post(() -> {
+                    if (sig.isCancelled()) { if (cancelSig == sig) cancelSig = null; return; }
                     localOct = flo;
                     octLocalLoading = false;
                     octInfo = null;
+                    octModeSel = MODE_BUILD_ON_PHONE;
                     octLoaded.clear(); octLoadedCount = 0;
                     octQueryLod = 0; octQueryUsed = 0; octQueryVisible = 0;
                     float[] b = new float[6];
@@ -930,9 +1085,12 @@ public class MainActivity extends Activity {
                     hideStatus();
                     finishLoading();
                 });
+            } catch (PcdServerClient.CancelledException ce) {
+                octLocalLoading = false;
+                ui.post(() -> { if (cancelSig == sig) { cancelSig = null; showStatus("已取消加载", false); finishLoading(); } });
             } catch (Exception e) {
                 octLocalLoading = false;
-                ui.post(() -> { showStatus("加载失败: " + e.getMessage(), false); finishLoading(); });
+                ui.post(() -> { if (sig.isCancelled()) { showStatus("已取消加载", false); } else { showStatus("加载失败: " + e.getMessage(), false); } finishLoading(); });
             }
         }).start();
     }
@@ -1250,7 +1408,8 @@ public class MainActivity extends Activity {
         if (indexLoaded && octInfo != null) {
             // PCD#2 八叉树模式 HUD (服务端下发模式)
             hudView.setText(String.format(java.util.Locale.US,
-                "PCD#2 八叉树·按需\n节点 %d · 已载 %d · 显示 %d 点\n视锥内 %d · 已下发 %d\n距 %.0fm · SSE %.1f%s",
+                "PCD#2 %s\n数据源:%s\n节点 %d · 已载 %d · 显示 %d 点\n视锥内 %d · 已下发 %d\n距 %.0fm · SSE %.1f%s",
+                fileName, "服务器处理后·按需下发",
                 octInfo.nodes.size(), octLoadedCount, nativeDrawnPoints(),
                 octQueryVisible, octQueryUsed, nativeCam()[5] / 1000f, octSse,
                 secOn ? " · 截面 " + "XYZ".charAt(secAxis) : ""));
@@ -1264,10 +1423,11 @@ public class MainActivity extends Activity {
             else if (lastImportFile != null) dn = lastImportFile.getName();
             final String dispName = dn;
             hudView.setText(String.format(java.util.Locale.US,
-                "PCD#2 %s%s\n数据源:%s·本地建树（%s）\n节点 %d · 已载 %d · 显示 %d 点\n视锥 %d · 本次读 %d 节点/%d 点\n查询 %dms 读点 %dms · 距 %.0fm · SSE %.1f%s",
+                "PCD#2 %s%s\n数据源:%s（%s）\n节点 %d · 已载 %d · 显示 %d 点\n视锥 %d · 本次读 %d 节点/%d 点\n查询 %dms 读点 %dms · 距 %.0fm · SSE %.1f%s",
                 (dispName == null || dispName.isEmpty()) ? "" : dispName + " ",
                 "",
-                importedSource ? "本地导入" : "服务器", srcFileBytes > 0 ? String.format(java.util.Locale.US, "%.1f MB", srcFileBytes / 1048576.0) : "--",
+                importedSource ? "本地导入" : ("processed".equals(loadMode) ? "服务器处理后·按需下发" : "服务器·本地建树"),
+                srcFileBytes > 0 ? String.format(java.util.Locale.US, "%.1f MB", srcFileBytes / 1048576.0) : "--",
                 localOct.nodeCount, octLoadedCount, nativeDrawnPoints(),
                 octQueryVisible, octLastNeed, octQueryUsed,
                 octLastQueryMs, octLastReadMs, nativeCam()[5] / 1000f, octSse,

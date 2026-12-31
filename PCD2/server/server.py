@@ -123,6 +123,40 @@ class Registry:
         self._leaf_cache[name] = [nd["i"] for nd in nodes if all(c == 0xFFFFFFFF for c in nd["children"])]
         return res
 
+    def pack_octree_parts(self, name):
+        """服务器2: 把预生成好的八叉树 (index.bin + nodes.bin) 打包成一个可直接使用的包。
+        返回 (header_bytes, nodes_path, nodes_size, total_size), 由 Handler 流式发送 (不整块进内存)。
+        格式: b'OCP2' + u32 节点数 n + n * 72B 节点记录(与 index.bin 同布局)
+              + u64 nodesBytes + u64 pointCount + nodes.bin 原始字节。
+        只读缓存目录, 不建树; 缓存不存在抛 FileNotFoundError。"""
+        out = self.octree_dir(name)
+        idxp = os.path.join(out, "index.bin")
+        nodesp = os.path.join(out, "nodes.bin")
+        if not os.path.isfile(idxp) or not os.path.isfile(nodesp):
+            raise FileNotFoundError("octree cache not found for %s" % name)
+        idx = self._cached_file(self._idx_cache, name, idxp)
+        if idx[:4] != b"OCT2":
+            raise RuntimeError("bad octree index")
+        nc, = struct.unpack_from("<I", idx, 36)
+        rec_end = 40 + nc * 72
+        if len(idx) < rec_end:
+            raise RuntimeError("bad octree index (truncated)")
+        nodes_size = os.path.getsize(nodesp)
+        # 原始点数: 各叶子节点 count 之和 (与本地 buildOctreeFromPcd 的 pointCount 同义)
+        point_count = 0
+        for i in range(nc):
+            rec = 40 + i * 72
+            ch_pos = rec + 28
+            is_leaf = all(struct.unpack_from("<I", idx, ch_pos + k * 4)[0] == 0xFFFFFFFF for k in range(8))
+            if is_leaf:
+                point_count += struct.unpack_from("<I", idx, rec + 64)[0]
+        head = bytearray()
+        head += b"OCP2"
+        head += struct.pack("<I", nc)
+        head += idx[40:rec_end]
+        head += struct.pack("<QQ", nodes_size, point_count)
+        return bytes(head), nodesp, nodes_size, len(head) + nodes_size
+
     @staticmethod
     def _frustum_planes(cam):
         """相机参数 (位置, 朝向, fov, 宽高比) -> 6 个平面 (a,b,c,d): n·p + d >= 0 为内侧。
@@ -589,6 +623,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 name, action = rest.split('/', 1)
                 if action == 'info':
                     self.send_json(self.registry.octree_info(name))
+                    return
+                if action == 'pack':
+                    # 服务器2: 直接流式发预打包好的八叉树 (header + nodes.bin), 客户端直接用
+                    head, nodesp, nodes_size, total = self.registry.pack_octree_parts(name)
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/octet-stream')
+                    self.send_header('Content-Length', str(total))
+                    self.send_header('Access-Control-Allow-Origin', '*')
+                    self.send_header('Cache-Control', 'no-store')
+                    self.end_headers()
+                    try:
+                        self.wfile.write(head)
+                        with open(nodesp, 'rb') as f:
+                            left = nodes_size
+                            while left > 0:
+                                chunk = f.read(min(1024 * 1024, left))
+                                if not chunk:
+                                    break
+                                self.wfile.write(chunk)
+                                left -= len(chunk)
+                    except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                        pass
                     return
                 if action == 'nodes':
                     ids = [int(x) for x in qs.get('ids', [''])[0].split(',') if x.strip()]

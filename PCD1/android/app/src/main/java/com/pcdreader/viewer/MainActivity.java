@@ -85,13 +85,16 @@ public class MainActivity extends Activity {
     private TextView hudView;
     private TextView statusView;
     private Spinner fileSpinner;
-    private Button btnSection, btnTop, btnReset, btnServer, btnReload, btnImportPcd;
-    private String dataSource = "服务器";   // 数据源: 服务器 / 本地导入 (HUD 标出)
+    private Button btnSection, btnTop, btnReset, btnServer, btnReload, btnImportPcd, btnFull, btnProcessed, btnCancelLoad;
+    private String loadMode = "full";       // "full" 全量下载(发原始pcd,手机建索引) | "processed" 服务器处理后下载(直接发预生成pcdi)
+    private String dataSource = "服务器";   // 数据源: 服务器 / 服务器处理后 / 本地导入 (HUD 标出)
+    private PcdServerClient.CancelSignal cancelSig = null;   // 取消加载信号 (下载/建索引/导入复制)
     private String lastSource = "server";  // 上次加载方式: server / import (重新加载沿用)
     private String lastImportUri = "";     // 上次导入的文件 uri (重新加载沿用)
     private String lastImportName = "";
     private long importFileBytes = 0;   // 导入文件大小 (字节)
     private boolean indexLoading = false;
+    private boolean suppressSpinnerLoad = false;
     private LinearLayout sectionPanel;
     private SeekBar secSeek, secFlip;
     private final Button[] axisBtns = new Button[3];
@@ -137,11 +140,12 @@ public class MainActivity extends Activity {
 
     // ===== 上一次选择的外部数据 (只存在本次会话, 每次重新打开 App 都清空) =====
     private String lastServerFile = "";    // 本次会话上次选的服务器文件
+    private String lastLoadMode = "full";  // 上次选的下载方式: full / processed (重新加载沿用)
     private boolean lastWasImport = false; // 本次会话上次选的是本地导入
     private File lastImportPrivate = null; // 上次导入的私有副本 (重载用, 不依赖 URI 权限)
 
     private void clearLastExternal() {
-        lastSource = ""; lastServerFile = ""; lastWasImport = false; lastImportPrivate = null;
+        lastSource = ""; lastServerFile = ""; lastLoadMode = "full"; lastWasImport = false; lastImportPrivate = null;
         lastImportUri = ""; lastImportName = "";
     }
 
@@ -154,6 +158,7 @@ public class MainActivity extends Activity {
     private void saveLastServer(String name) {
         lastSource = "server"; lastWasImport = false;
         lastServerFile = name;
+        lastLoadMode = loadMode;   // 记住这次是 全量下载 还是 服务器处理后下载
     }
 
     // ===== 点位存取 =====
@@ -328,6 +333,8 @@ public class MainActivity extends Activity {
         fileSpinner.setPadding(dp(6), dp(4), dp(6), dp(4));
         fileSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (suppressSpinnerLoad) return;   // 只刷新列表 (不加载) 时忽略 spinner 回调
+                if (indexLoading) return;
                 if (position >= 0 && position < fileNames.size()) {
                     String f = fileNames.get(position);
                     if (!f.equals(fileName)) loadFile(f);
@@ -337,8 +344,9 @@ public class MainActivity extends Activity {
         });
         panel.addView(fileSpinner, lp(dp(150), dp(44), dp(3)));
 
-        // 两列网格: 服务器 | 俯视 | 截面 | 重置 | 标点 | 清点
-        btnServer = makeBtn("服务器");
+        // 两列网格: 服务器地址 | 俯视 | 截面 | 重置 | 标点 | 清点
+        btnServer = makeBtn("服务器地址");
+        btnServer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         btnServer.setOnClickListener(v -> showServerDialog());
         btnTop = makeBtn("俯视");
         btnTop.setOnClickListener(v -> { setTopView(); });
@@ -385,6 +393,23 @@ public class MainActivity extends Activity {
         rowD.addView(btnReload, lp(dp(68), dp(40), dp(3)));
         rowD.addView(btnImportPcd, lp(dp(68), dp(40), dp(3)));
         panel.addView(rowD, new LinearLayout.LayoutParams(dp(150), dp(43)));
+        // 全量下载(原始 pcd, 手机建索引) | 服务器处理后下载(预生成 pcdi)
+        btnFull = makeBtn("全量下载");
+        btnFull.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        btnFull.setOnClickListener(v -> startLoadMode("full"));
+        btnProcessed = makeBtn("处理后下载");
+        btnProcessed.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        btnProcessed.setOnClickListener(v -> startLoadMode("processed"));
+        LinearLayout rowE = new LinearLayout(this);
+        rowE.setOrientation(LinearLayout.HORIZONTAL);
+        rowE.addView(btnFull, lp(dp(68), dp(40), dp(3)));
+        rowE.addView(btnProcessed, lp(dp(68), dp(40), dp(3)));
+        panel.addView(rowE, new LinearLayout.LayoutParams(dp(150), dp(43)));
+        btnCancelLoad = makeBtn("取消加载");
+        btnCancelLoad.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        btnCancelLoad.setOnClickListener(v -> cancelLoading());
+        panel.addView(btnCancelLoad, lp(dp(150), dp(30), dp(3)));
+        btnFull.setSelected(true);
 
         // 点大小滑条 0.3x ~ 2.0x
         LinearLayout dotRow = new LinearLayout(this);
@@ -418,7 +443,7 @@ public class MainActivity extends Activity {
         dotVal.setText("1.0");
         dotRow.addView(dotVal, lp(dp(30), dp(36), 0));
         panel.addView(dotRow, lp(dp(150), dp(38), dp(3)));
-        for (Button b : new Button[]{btnServer, btnTop, btnSection, btnReset, btnMark, btnClearMarks, btnReload, btnImportPcd}) b.setPadding(0, 0, 0, 0);
+        for (Button b : new Button[]{btnServer, btnFull, btnProcessed, btnCancelLoad, btnTop, btnSection, btnReset, btnMark, btnClearMarks, btnReload, btnImportPcd}) b.setPadding(0, 0, 0, 0);
 
         // 底部截面面板
         sectionPanel = new LinearLayout(this);
@@ -536,6 +561,17 @@ public class MainActivity extends Activity {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
     }
 
+    // 取消加载: 强制中断当前下载/体素化/导入复制 (无论服务器下载还是本地导入)
+    private void cancelLoading() {
+        if (cancelSig != null) cancelSig.cancel();
+        indexLoading = false;
+        if (btnReload != null) btnReload.setEnabled(true);
+        hideStatus();
+        // 下载线程收到取消后会在 catch 中停止; 这里先回到空白状态
+        if (!indexLoaded) { clearDisplay(); }
+        toast("已取消加载");
+    }
+
     private void showServerDialog() {
         EditText et = new EditText(this);
         et.setInputType(InputType.TYPE_CLASS_TEXT);
@@ -545,7 +581,7 @@ public class MainActivity extends Activity {
         box.setPadding(dp(20), dp(8), dp(20), 0);
         box.addView(et, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         new AlertDialog.Builder(this)
-                .setTitle("电脑端服务地址（IP:端口）")
+                .setTitle("服务器地址（IP:端口）")
                 .setView(box)
                 .setPositiveButton("确定", (d, w) -> {
                     String s = et.getText().toString().trim();
@@ -556,11 +592,8 @@ public class MainActivity extends Activity {
                     } else if (!s.isEmpty()) host = s;
                     getSharedPreferences("pcd", MODE_PRIVATE).edit()
                             .putString("host", host).putInt("port", port).apply();
-                    clearDisplay();
-                    // 改完地址直接作为"数据来源 1：服务器"去加载
-                    indexLoading = true;
-                    if (btnReload != null) btnReload.setEnabled(false);
-                    refreshFiles(true);
+                    toast("服务器地址已保存: " + host + ":" + port);
+                    refreshFilesOnly();   // 只刷新文件列表, 不自动加载
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -612,6 +645,8 @@ public class MainActivity extends Activity {
 
     private void importPcdFromUri(final Uri uri, boolean isReload) {
         if (indexLoading && !isReload) return;
+        final PcdServerClient.CancelSignal sig = new PcdServerClient.CancelSignal();
+        cancelSig = sig;
         indexLoading = true;
         if (!isReload) clearDisplay();
         if (!isReload) {
@@ -621,6 +656,7 @@ public class MainActivity extends Activity {
         if (isReload) showStatus("重新加载：本地导入…", true);
         else showStatus("本地导入：读取文件…", true);
         new Thread(() -> {
+            sig.attach(Thread.currentThread());
             try {
                 String display = "导入.pcd";
                 File dst = null;
@@ -654,6 +690,7 @@ public class MainActivity extends Activity {
                         byte[] buf = new byte[256 * 1024]; int n;
                         long doneB = 0, lastCb = 0, t0 = System.currentTimeMillis();
                         while ((n = in.read(buf)) > 0) {
+                            if (sig.isCancelled()) throw new PcdServerClient.CancelledException();
                             out.write(buf, 0, n);
                             doneB += n;
                             long now = System.currentTimeMillis();
@@ -675,9 +712,12 @@ public class MainActivity extends Activity {
                 if (pcdi.exists()) pcdi.delete();
                 ui.post(() -> showStatus(String.format(java.util.Locale.US,
                         "本地导入：手机体素化 %s（%.1f MB）…", srcName, fsz / 1048576.0), true));
+                if (sig.isCancelled()) throw new PcdServerClient.CancelledException();
                 boolean ok = nativeBuildPcdiLocal(dstF.getAbsolutePath(), pcdi.getAbsolutePath());
+                if (sig.isCancelled()) throw new PcdServerClient.CancelledException();
                 if (!ok) throw new Exception("导入文件体素化失败");
                 ui.post(() -> {
+                    if (sig.isCancelled()) { if (cancelSig == sig) cancelSig = null; return; }
                     boolean loaded = nativeLoadIndex(pcdi.getAbsolutePath());
                     if (!loaded) { showStatus("导入索引解析失败", false); finishLoading(); return; }
                     indexLoaded = true;
@@ -693,8 +733,10 @@ public class MainActivity extends Activity {
                     hideStatus();
                     finishLoading();
                 });
+            } catch (PcdServerClient.CancelledException ce) {
+                ui.post(() -> { if (cancelSig == sig) { cancelSig = null; showStatus("已取消加载", false); finishLoading(); } });
             } catch (Exception e) {
-                ui.post(() -> { showStatus("导入失败: " + e.getMessage(), false); finishLoading(); });
+                ui.post(() -> { if (sig.isCancelled()) { showStatus("已取消加载", false); } else { showStatus("导入失败: " + e.getMessage(), false); } finishLoading(); });
             }
         }).start();
     }
@@ -724,6 +766,9 @@ public class MainActivity extends Activity {
         if (!lastServerFile.isEmpty()) {
             indexLoading = true;
             btnReload.setEnabled(false);
+            loadMode = lastLoadMode;        // 重新加载沿用上次的 全量/服务器处理后
+            if (btnFull != null) btnFull.setSelected("full".equals(loadMode));
+            if (btnProcessed != null) btnProcessed.setSelected("processed".equals(loadMode));
             clearDisplay();
             fileName = lastServerFile;
             loadFromNetwork(lastServerFile);
@@ -773,13 +818,37 @@ public class MainActivity extends Activity {
                             fileName = list.get(0).name; // 直接加载，避免 setSelection 触发二次加载
                             loadFile(list.get(0).name);
                         } else {
-                            finishLoading();
+                            indexLoading = false;
+                            if (btnReload != null) btnReload.setEnabled(true);
                         }
                     }
                 });
             } catch (Exception e) {
-                ui.post(() -> { showStatus("连接失败: " + e.getMessage() + "\n点右上角「服务器」改地址", false); finishLoading(); });
+                ui.post(() -> { showStatus("连接失败: " + e.getMessage() + "\n点右上角「服务器地址」改地址", false); finishLoading(); });
             }
+        }).start();
+    }
+
+    // 只刷新文件列表 (不加载, 不显示连接状态遮罩)
+    private void refreshFilesOnly() {
+        new Thread(() -> {
+            try {
+                List<PcdServerClient.FileInfo> list = PcdServerClient.listFiles(host, port);
+                ui.post(() -> {
+                    suppressSpinnerLoad = true;
+                    // 只刷新列表: fileName 留空, 之后点下载按钮时再确定具体文件
+                    fileName = "";
+                    fileNames.clear();
+                    ArrayAdapter<String> ad = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, new ArrayList<String>());
+                    for (PcdServerClient.FileInfo fi : list) {
+                        fileNames.add(fi.name);
+                        ad.add(fi.name + "  (" + (fi.size / 1048576) + "MB)");
+                    }
+                    ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+                    fileSpinner.setAdapter(ad);
+                    fileSpinner.post(() -> suppressSpinnerLoad = false);
+                });
+            } catch (Exception ignored) { }
         }).start();
     }
 
@@ -791,32 +860,98 @@ public class MainActivity extends Activity {
         loadFromNetwork(name);
     }
 
+    // 确定当前文件后: 先刷新服务器文件列表, 再按 loadMode 加载首个文件
+    private void startLoadCurrent() {
+        if (indexLoading) { toast("正在加载中…"); return; }
+        indexLoading = true;
+        if (btnReload != null) btnReload.setEnabled(false);
+        refreshFilesForLoad();
+    }
+
+    private void refreshFilesForLoad() {
+        showStatus("服务器：连接 " + host + ":" + port + " …", false);
+        new Thread(() -> {
+            try {
+                List<PcdServerClient.FileInfo> list = PcdServerClient.listFiles(host, port);
+                ui.post(() -> {
+                    fileNames.clear();
+                    ArrayAdapter<String> ad = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, new ArrayList<String>());
+                    for (PcdServerClient.FileInfo fi : list) {
+                        fileNames.add(fi.name);
+                        ad.add(fi.name + "  (" + (fi.size / 1048576) + "MB)");
+                    }
+                    ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+                    fileSpinner.setAdapter(ad);
+                    if (list.isEmpty()) {
+                        showStatus("服务器上没有 .pcd 文件", false);
+                        finishLoading();
+                    } else {
+                        hideStatus();
+                        fileName = list.get(0).name;
+                        loadFromNetwork(list.get(0).name);
+                    }
+                });
+            } catch (Exception e) {
+                ui.post(() -> { showStatus("连接失败: " + e.getMessage(), false); finishLoading(); });
+            }
+        }).start();
+    }
+
+    // 点 全量下载 / 服务器处理后下载: 切到该下载方式并立即加载当前文件 (没有文件名则先拉文件列表)
+    private void startLoadMode(String mode) {
+        loadMode = mode;
+        if (btnFull != null) btnFull.setSelected("full".equals(mode));
+        if (btnProcessed != null) btnProcessed.setSelected("processed".equals(mode));
+        if (indexLoading) { toast("正在加载中…"); return; }
+        String nm = !lastServerFile.isEmpty() ? lastServerFile : fileName;
+        if (nm != null && !nm.isEmpty()) reloadCurrentFile();
+        else startLoadCurrent();
+    }
+
+    // 按当前下载方式重载当前文件
+    private void reloadCurrentFile() {
+        String nm = !lastServerFile.isEmpty() ? lastServerFile : fileName;
+        if (nm == null || nm.isEmpty()) return;
+        indexLoading = true;
+        if (btnReload != null) btnReload.setEnabled(false);
+        clearDisplay();
+        fileName = nm;
+        loadFromNetwork(nm);
+    }
+
     // 索引缓存文件名带版本号: 索引格式升级(多点团)后旧缓存自动失效
     private static final String INDEX_VER = "v2";
     private File indexFile(String name) {
         return new File(getFilesDir(), "index_" + INDEX_VER + "_" + name + ".pcdi");
     }
 
-    // 从服务器: 全量下载原始 .pcd (不是索引), 然后在手机本地体素化成 pcdi 再显示
+    // 从服务器: 全量下载(原始 .pcd -> 手机本地体素化) 或 服务器处理后下载(直接发预生成 .pcdi 4.8MB)
     private void loadFromNetwork(final String name) {
-        showStatus("服务器：下载原始 pcd " + name + " …", true);
+        if ("processed".equals(loadMode)) { loadProcessedPcdi(name); return; }
+        showStatus("全量下载：下载原始 pcd " + name + " …", true);
+        final PcdServerClient.CancelSignal sig = new PcdServerClient.CancelSignal();
+        cancelSig = sig;
         new Thread(() -> {
+            sig.attach(Thread.currentThread());
             try {
                 File dest = new File(getFilesDir(), "src_" + name);
                 PcdServerClient.downloadPcd(host, port, name, dest, pct -> {
                     // 兼容旧回调; 详细文本由字节回调给出
                 }, (done, total, bps) -> ui.post(() -> {
                     if (statusView.getVisibility() == View.VISIBLE) updateStatusBytes(done, total, bps);
-                }));
+                }), sig);
+                if (sig.isCancelled()) throw new PcdServerClient.CancelledException();
                 final long fsz = dest.length();
                 importFileBytes = fsz;
                 ui.post(() -> showStatus(String.format(java.util.Locale.US,
-                        "服务器：手机本地体素化 %s（%.1f MB）…", name, fsz / 1048576.0), true));
+                        "全量下载：手机本地体素化 %s（%.1f MB）…", name, fsz / 1048576.0), true));
                 File pcdi = new File(getFilesDir(), "src_" + name + ".pcdi");
                 if (pcdi.exists()) pcdi.delete();
                 boolean ok = nativeBuildPcdiLocal(dest.getAbsolutePath(), pcdi.getAbsolutePath());
+                if (sig.isCancelled()) throw new PcdServerClient.CancelledException();
                 if (!ok) throw new Exception("本地体素化失败");
                 ui.post(() -> {
+                    if (sig.isCancelled()) { if (cancelSig == sig) cancelSig = null; return; }
                     boolean loaded = nativeLoadIndex(pcdi.getAbsolutePath());
                     if (!loaded) { showStatus("索引解析失败", false); finishLoading(); return; }
                     indexLoaded = true;
@@ -831,8 +966,50 @@ public class MainActivity extends Activity {
                     hideStatus();
                     finishLoading();
                 });
+            } catch (PcdServerClient.CancelledException ce) {
+                ui.post(() -> { if (cancelSig == sig) { cancelSig = null; showStatus("已取消加载", false); finishLoading(); } });
             } catch (Exception e) {
-                ui.post(() -> { showStatus("加载失败: " + e.getMessage(), false); finishLoading(); });
+                ui.post(() -> { if (sig.isCancelled()) { showStatus("已取消加载", false); } else { showStatus("加载失败: " + e.getMessage(), false); } finishLoading(); });
+            }
+        }).start();
+    }
+
+    // 服务器处理后下载: 服务器直接发预生成好的 .pcdi (约 4.8MB), 手机直接用, 不做体素化
+    private void loadProcessedPcdi(final String name) {
+        showStatus("服务器处理后下载：下载预生成 pcdi " + name + " …", true);
+        final PcdServerClient.CancelSignal sig = new PcdServerClient.CancelSignal();
+        cancelSig = sig;
+        new Thread(() -> {
+            sig.attach(Thread.currentThread());
+            try {
+                File dest = new File(getFilesDir(), "srv2_" + name + ".pcdi");
+                PcdServerClient.downloadPcdi2(host, port, name, dest, pct -> {
+                    // 详细文本由字节回调给出
+                }, (done, total, bps) -> ui.post(() -> {
+                    if (statusView.getVisibility() == View.VISIBLE) updateStatusBytes(done, total, bps);
+                }), sig);
+                final long fsz = dest.length();
+                importFileBytes = fsz;
+                ui.post(() -> {
+                    if (sig.isCancelled() || sig != cancelSig) { if (cancelSig == sig) cancelSig = null; return; }
+                    boolean loaded = nativeLoadIndex(dest.getAbsolutePath());
+                    if (!loaded) { showStatus("索引解析失败", false); finishLoading(); return; }
+                    indexLoaded = true;
+                    meta = null;
+                    dataSource = "服务器处理后";
+                    lastSource = "server";
+                    fileName = name;
+                    saveLastServer(name);
+                    renderView.onIndexLoaded();
+                    applySection();
+                    updateHud();
+                    hideStatus();
+                    finishLoading();
+                });
+            } catch (PcdServerClient.CancelledException ce) {
+                ui.post(() -> { if (cancelSig == sig) { cancelSig = null; showStatus("已取消加载", false); finishLoading(); } });
+            } catch (Exception e) {
+                ui.post(() -> { if (sig.isCancelled()) { showStatus("已取消加载", false); } else { showStatus("加载失败: " + e.getMessage(), false); } finishLoading(); });
             }
         }).start();
     }

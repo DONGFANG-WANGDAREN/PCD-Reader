@@ -9,7 +9,7 @@
 | | PCD1 | PCD2 |
 | --- | --- | --- |
 | 核心思想 | **体素网格**：整屏统一 LOD 的规则点阵 | **八叉树**：按空间切块 + 每节点独立 LOD（仿 MindCloud Go） |
-| 数据来源 | 服务器发原始 `.pcd`（252MB）→ 本地体素化成 `.pcdi` | 服务器发原始 `.pcd`（252MB）→ 本地建八叉树 |
+| 数据来源 | 服务器 → **全量下载**原始 `.pcd`（252MB）→ 本地体素化；或 **服务器处理后下载**（服务端直接发预生成 `.pcdi` 4.8MB）→ 直接用 | 服务器 → **全量下载**原始 `.pcd`（252MB）→ 本地建八叉树；或 **服务器处理后下载**（服务端处理好的八叉树，**按视锥加载什么就下载什么**，每批几十 MB）→ 直接用 |
 | 数据在谁手里 | 全量接收后在本地处理，之后渲染不再联网 | 全量接收后在本地处理，之后渲染不再联网 |
 | 服务端 | 只发文件（+ 网页查看器/控制页） | 只发文件（+ 网页查看器/控制页） |
 | 观感 | 均匀、点阵感、满 | 真实点云、细节多、有颗粒感 |
@@ -65,7 +65,7 @@
 
 | 来源 | 手机 APP | 网页 APP |
 | --- | --- | --- |
-| **① 服务器** | 手机连电脑服务（8770 / 8782），`GET /files/<name>/pcd` | 浏览器自动加载 `/files` 列表里的 `Map/map.pcd` |
+| **① 服务器** | 手机连电脑服务（8770 / 8782），「全量下载」`GET /files/<name>/pcd`；「服务器处理后下载」= 服务端处理好的数据（PCD1 `/files/<name>/pcdi2` 4.8MB；PCD2 按需 `info/query/nodes_batch` 每批几十 MB） | 浏览器自动加载 `/files` 列表里的 `Map/map.pcd`；点「服务器2」= 服务端处理后下载（同左） |
 | **② 本地导入** | 点「导入 pcd」从手机文件管理选（默认定位 `PCD/` 目录，即 `PCD/map.pcd`） | 点「导入 pcd 文件」选本地文件（默认选项目 `Map/map.pcd`） |
 
 ---
@@ -78,7 +78,9 @@
 | --- | --- |
 | 包名 | PCD1 `com.pcdreader.viewer` / PCD2 `com.pcdreader.viewer2`（两个独立 App，私有目录互不可见） |
 | 服务端口 | 8770（PCD1）/ 8782（PCD2） |
-| 数据源 | 服务器（`Map/map.pcd`）或本地导入（`PCD/map.pcd`） |
+| 数据源 | 服务器（`Map/map.pcd`，含 **全量下载** / **服务器处理后下载** 两种方式）或本地导入（`PCD/map.pcd`） |
+| 按钮 | 「服务器地址」（填写 IP:端口，确认后**只保存地址**，不自动加载）、「全量下载」、「服务器处理后下载」、「取消加载」、重新加载、导入 pcd |
+| 取消加载 | 无论服务器下载还是本地导入，点「取消加载」都**强制取消**当前下载/建树/复制（下载线程 `interrupt()` + 取消信号，HTTP 断开、临时文件删除） |
 | 初始状态 | **默认黑色背景、不显示任何文字**；点「重新加载」或有历史时才加载 |
 | 「重新加载」 | **只加载本次会话中选择过的外部数据**（上次是服务器就重连服务器、上次是导入就重载该本地文件）；**本次会话没选过（含刚重新打开 App）→ 只 toast「无上一次外部数据记录，请点「导入 pcd」或选择服务器文件」，不自动走服务器** |
 | 启动后 | 每次重新打开 App 都没有上一次记录（会话内存态，不写 SharedPreferences） |
@@ -95,7 +97,9 @@
 ## 2. PCD1 手机 APP 策略
 
 ### 获取数据
-- 点「服务器」→ 输入地址确认 → 自动 `refreshFiles(true)` 抓文件列表 → 默认选第一个（`map.pcd`）→ **`GET /files/<name>/pcd` 全量下载原始 252MB pcd**（`PcdServerClient.downloadPcd`，每次真实下载、不复用旧缓存，带 `BytesListener` 回调：已下载字节/总量/实时速度）。
+- 点「服务器地址」→ 输入 IP:端口 → 点「确定」→ **只保存地址**（不自动加载，toast 提示已保存）。
+- 点「全量下载」→ 刷新文件列表 → 默认选第一个（`map.pcd`）→ **`GET /files/<name>/pcd` 全量下载原始 252MB pcd**（`PcdServerClient.downloadPcd`，每次真实下载、不复用旧缓存，带 `BytesListener` 回调：已下载字节/总量/实时速度）→ 手机本地体素化。可随时点「取消加载」强中断。
+- 点「服务器处理后下载」→ 刷新文件列表 → **`GET /files/<name>/pcdi2` 直接下载服务端预生成的 `.pcdi`（约 4.8MB）**（`PcdServerClient.downloadPcdi2`，同样带 MB/速度进度）→ `nativeLoadIndex` 直接用，**不做体素化**。可随时点「取消加载」强中断。
 - 点「导入 pcd」→ 系统文件选择器（默认定位 `PCD` 目录）→ 复制到私有目录 `files/import_<name>` → 统计总量 `OpenableColumns.SIZE` → 同样带 MB/速度进度。
 - 下载的原始 pcd 存 `files/src_<name>`。
 
@@ -118,7 +122,10 @@
 
 ### 获取数据
 - 默认模式 `MODE_BUILD_ON_PHONE`（还有 `MODE_LOCAL_OCT` / `MODE_SERVER` 兼容路径，界面不暴露）。
-- 点「服务器」→ 输入地址确认 → 自动抓列表 → 默认第一个文件 → **`GET /files/<name>/pcd` 全量下载原始 252MB pcd**（每次真实下载，不复用，带 MB/速度进度）。
+- 点「服务器地址」→ 输入 IP:端口 → 点「确定」→ **只保存地址**（不自动加载）。
+- 点「全量下载」→ 刷新文件列表 → 默认第一个文件 → **`GET /files/<name>/pcd` 全量下载原始 252MB pcd**（每次真实下载，不复用，带 MB/速度进度）→ 手机本地建八叉树。
+- 点「服务器处理后下载」→ **就是一开始的按需下发方式**：`GET /octree/<name>/info` 取八叉树结构（约 57KB）→ 相机变化时 `POST /octree/<name>/query`（视锥 + SSE + 预算）→ `POST /octree/<name>/nodes_batch` **只下载当前视野需要的节点数据（加载什么就下载什么，每批几十 MB）** → `nativeOctAddNodes` 直接渲染；**不建树、不落盘 500MB**。
+- 点「取消加载」：无论服务器下载（全量/处理后）还是本地导入，都强制取消当前下载/建树/复制。
 - 点「导入 pcd」→ 文件选择器（`INITIAL_URI` 定位 `primary:PCD`）→ 复制到 `files/import_<name>`（带 MB/速度进度）。
 - 源文件存 `files/src_<name>` 或 `files/import_<name>`；`srcFileBytes` 记大小。
 
@@ -167,7 +174,8 @@
 | 项目 | 说明 |
 | --- | --- |
 | 入口 | PCD1 `http://<ip>:8770/viewer`，PCD2 `http://<ip>:8782/viewer`（服务开关页在 `/`） |
-| 数据源 | **① 服务器**（自动 `/files` → `Map/map.pcd`） / **② 本地导入**（「导入 pcd 文件」选本地 pcd） |
+| 数据源 | **① 服务器**（自动 `/files` → `Map/map.pcd`，默认全量下载；也可点「服务器2」切到服务端处理后下载） / **② 本地导入**（「导入 pcd 文件」选本地 pcd） |
+| 按钮 | 「服务器2」开关（切到后按钮变「服务器1」，按当前文件重载：服务器2 走服务端预生成索引/预打包八叉树，浏览器直接用） |
 | 数据流 | **全量接收原始 pcd → 浏览器本地建索引 → 浏览器本地渲染**，服务端只发文件不参与处理 |
 | HUD 标签 | `[数据源:服务器...]` / `[数据源:本地导入...]`，带文件大小 `(252.2 MB)` |
 | 渲染 | 浏览器 Canvas + `ImageData` 软光栅（`Uint32` 视图交换 RGBA 写回）、z-buffer、方形 splat |
@@ -179,6 +187,7 @@
 ## 2. PCD1 网页策略
 
 - **数据**：`loadFile(nm)` → `GET /files/<name>/pcd` **全量下载原始 252MB**（流式 `getReader()` 读，进度显示下载 MB/总 MB）→ 本地体素化（`pcdi_build.js` 的 `buildPcdiFromPcd`，移植 `pcd_index.cpp`，与手机 `local_pcdi.cpp` 同算法：3 级体素 4800/2400/1200mm、每体素 K=2/3/5 点抖动团）→ `parsePcdi()` 解析 → 整屏统一 LOD 渲染。
+- **服务器2（处理后下载）**：点「服务器2」→ `GET /files/<name>/pcdi2` **直接下载服务端预生成的 `.pcdi`（约 4.8MB）** → `parsePcdi()` 直接用，**不做体素化**（HUD 标 `[数据源:服务器2]`）。
 - **本地导入**：`importPcdFile(file)` → `file.arrayBuffer()` → 同一个 `buildPcdiFromPcd` → `parsePcdi` → 渲染。
 - **选层/渲染**：`pickLod()` 按相机距离（`n=dist/ext`）选整屏 LOD；渲染遍历当前 LOD 非空体素画 K 个点，z-buffer。
 - **标点/截面/点大小**：全在本地；点位存 localStorage（`pcd_marks_v1`）。
@@ -187,6 +196,7 @@
 ## 3. PCD2 网页策略
 
 - **数据**：`loadFile(nm)` → `GET /files/<name>/pcd` **全量下载原始 252MB** → **浏览器本地建八叉树**（`octree_build.js` 的 `buildOctreeFromPcd`，与手机 `local_build.cpp` 同算法：2m 密度着色 → 递归 8 叉 maxDepth=4/basePoints=2000 → 每节点 6 级 LOD 编码）→ `applyLocalIndex()` 设置 `localMode=true` → `localQuery()` 本地查询。
+- **服务器2（处理后下载）**：点「服务器2」→ `GET /octree/<name>/pack` **直接下载服务端预打包好的八叉树**（`OCP2` 包 = index + nodes 合一，约 500MB，流式下载带 MB 进度）→ `unpackOctreePack()` 解出节点表与 `nodes` 数据 → 与本地建树同一套 `localQuery()` 查询渲染，**不建树**（HUD 标 `[数据源:服务器2·预打包八叉树]`）。
 - **本地导入**：`importPcdFile(file)` 同理。
 - **本地查询** `localQuery(cv)`（不调服务端）：
   1. 视锥投影叶子节点 AABB → 面积 `area`；
@@ -218,7 +228,9 @@
 | --- | --- |
 | `GET /`、`/viewer`、`/control`、`/api/server-info`、`/api/config`、`/api/shutdown`、`/desktop` | 控制页、查看器、开关、文件列表/配置 |
 | `GET /files` | 文件列表（`Map` 目录下 `*.pcd`） |
-| `GET /files/<name>/pcd` | **发原始 `.pcd`**（252MB，支持 Range，1MB 分块，`TCP_NODELAY`+4MB send buf） |
+| `GET /files/<name>/pcd` | **发原始 `.pcd`**（252MB，支持 Range，1MB 分块，`TCP_NODELAY`+4MB send buf）——全量下载用 |
+| `GET /files/<name>/pcdi2`（PCD1 新增） | **服务器处理后下载**：发预生成 `.pcdi`（约 4.8MB，读 `PCD1/cache`），支持 Range |
+| `GET /octree/<name>/pack`（PCD2 新增） | **服务器处理后下载**：流式发预打包八叉树 `OCP2` 包（header+index+u64+u64+nodes.bin），读 `PCD2/octree_cache_root` |
 | `GET /pcdi_build.js`（PCD1）/ `GET /octree_build.js`（PCD2） | 网页本地建索引脚本 |
 | `GET /progress` | 转换进度 JSON |
 | 旧接口（保留，网页已不走）：PCD1 `/files/<name>/pcdi|meta|points`；PCD2 `/octree/<name>/info|query|nodes|nodes_batch|progress` | 只读预生成缓存/兼容 |
