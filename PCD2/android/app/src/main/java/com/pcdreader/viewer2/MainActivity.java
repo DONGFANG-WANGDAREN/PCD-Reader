@@ -611,7 +611,17 @@ public class MainActivity extends Activity {
         loadMode = mode;
         if (btnFull != null) btnFull.setSelected("full".equals(mode));
         if (btnProcessed != null) btnProcessed.setSelected("processed".equals(mode));
+        if (octInfo != null && !"processed".equals(mode)) {
+            // 当前是按需下发已加载完成(非加载中): 允许直接切到全量下载
+            octInfo = null; octLoaded.clear(); octLoadedCount = 0; octQuerying = false; octCamKey = 0;
+            octModeSel = MODE_BUILD_ON_PHONE; octLocalLoading = false; indexLoading = false;
+        }
         if (indexLoading || octLocalLoading) { toast("正在加载中…"); return; }
+        if ("full".equals(mode) && octInfo != null) {
+            // 当前处于按需下发模式: 清掉 octInfo, 走全量下载覆盖
+            octInfo = null; octLoaded.clear(); octLoadedCount = 0;
+            localOct = null; octModeSel = MODE_BUILD_ON_PHONE; octQuerying = false; octCamKey = 0;
+        }
         String nm = !lastServerFile.isEmpty() ? lastServerFile : fileName;
         if (nm != null && !nm.isEmpty()) {
             reloadCurrentFile();
@@ -625,8 +635,9 @@ public class MainActivity extends Activity {
         String nm = lastServerFile.isEmpty() ? fileName : lastServerFile;
         if (nm == null || nm.isEmpty()) return;
         indexLoading = true;
+        octLocalLoading = false;
         if (btnReload != null) btnReload.setEnabled(false);
-        octCamKey = 0; localOct = null; octInteracting = false; octQuerying = false;
+        octCamKey = 0; localOct = null; octInfo = null; octInteracting = false; octQuerying = false;
         clearDisplay();
         fileName = nm;
         loadFromNetwork(nm);
@@ -650,6 +661,7 @@ public class MainActivity extends Activity {
                 ui.post(() -> {
                     if (sig.isCancelled()) { if (cancelSig == sig) cancelSig = null; return; }
                     localOct = null; octLocalLoading = false;
+                    indexLoading = false;   // octLocalLoading 期间 finishLoading 未复位 indexLoading 时兜底
                     octModeSel = MODE_SERVER;
                     octInfo = info;
                     octLoaded.clear(); octLoadedCount = 0;
@@ -952,7 +964,7 @@ public class MainActivity extends Activity {
                 List<PcdServerClient.FileInfo> list = PcdServerClient.listFiles(host, port);
                 ui.post(() -> {
                     suppressSpinnerLoad = true;
-                    fileName = "";   // 只刷新列表: 之后点下载按钮再确定具体文件
+                    if (!autoLoad) fileName = "";   // 只刷新列表: 之后点下载按钮再确定具体文件
                     fileNames.clear();
                     ArrayAdapter<String> ad = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, new ArrayList<String>());
                     for (PcdServerClient.FileInfo fi : list) {
@@ -1003,6 +1015,8 @@ public class MainActivity extends Activity {
 
     private void loadFromNetwork(final String name) {
         if ("processed".equals(loadMode)) { loadProcessedPack(name); return; }   // 服务器处理后下载: 服务端按需下发节点 (加载什么下什么)
+        octModeSel = MODE_BUILD_ON_PHONE;   // 全量下载: 必须走手机本地建树, 不能残留按需下发模式
+        octInfo = null; octLoaded.clear(); octLoadedCount = 0; octQuerying = false; octCamKey = 0;
         if (octModeSel == MODE_BUILD_ON_PHONE) { loadBuildOnPhone(name); return; }
         if (octModeSel == MODE_LOCAL_OCT) { loadLocalOctree(name); return; }
         showStatus("服务器：查询 " + name + " …", false);
