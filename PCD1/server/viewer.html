@@ -892,7 +892,7 @@ async function boot() {
     o.value = f.name; o.textContent = f.name + ' (' + (f.size / 1048576).toFixed(0) + 'MB)';
     sel.appendChild(o);
   }
-  sel.onchange = () => loadFile(sel.value);
+  sel.onchange = () => { /* 仅选中文件名, 不下载; 需点全量/处理后下载 */ };
   // 全量下载 / 处理后下载: 选下载方式并立即按该方式加载当前文件
   const btnFull = document.getElementById('btnFull');
   const btnProc = document.getElementById('btnProcessed');
@@ -908,8 +908,10 @@ async function boot() {
   if (window.__AUTO_FILE__) {
     for (let i = 0; i < files.length; i++) if (files[i].name === window.__AUTO_FILE__) sel.selectedIndex = i;
   }
-  if (files.length) await loadFile(window.__AUTO_FILE__ || files[0].name);
-  else { document.getElementById('loading').classList.add('hide'); hud.textContent = '服务端没有 .pcd 文件'; }
+  // 打开页面只加载文件列表, 不自动下载; 必须点「全量下载 / 处理后下载」才下载 (避免刷新即卡在下载)
+  document.getElementById('loading').classList.add('hide');
+  hud.innerHTML = files.length ? '<span style="color:#8ab4e8">未加载 · 点「全量下载」或「处理后下载」开始</span>' : '服务端没有 .pcd 文件，请点「全量下载」或「处理后下载」';
+  sel.disabled = !files.length;
 }
 boot();
 </script>
