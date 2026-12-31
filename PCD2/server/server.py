@@ -604,6 +604,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     'port': self.server.server_port,
                     'localUrl': 'http://127.0.0.1:%d/viewer' % self.server.server_port,
                     'lanIp': lan_ip(),
+                    'lanUrl': 'http://%s:%d/viewer' % (lan_ip(), self.server.server_port),
                     'appAddr': '%s:%d' % (lan_ip(), self.server.server_port),
                     'files': self.registry.files(),
                 })

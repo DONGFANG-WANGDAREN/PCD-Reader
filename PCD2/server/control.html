@@ -65,6 +65,14 @@
   </div>
 
   <div class="card">
+    <div class="lbl">局域网其他电脑访问地址（同一 Wi-Fi 下浏览器打开）</div>
+    <div class="url">
+      <code id="urlLan">—</code>
+      <button id="btnCopy3">复制</button>
+    </div>
+  </div>
+
+  <div class="card">
     <div class="lbl">手机 App 连接地址</div>
     <div class="url">
       <code id="urlApp">—</code>
@@ -72,7 +80,7 @@
     </div>
   </div>
 
-  <div class="small">手机与电脑连同一个 Wi-Fi，在 App 的「服务器」里填入上面的手机地址即可。</div>
+  <div class="small">局域网其他电脑与手机都在同一个 Wi-Fi 下：电脑浏览器打开上面的局域网地址；手机在 App 的「服务器地址」里填入手机地址即可。</div>
 </div>
 
 <script>
@@ -90,6 +98,7 @@ async function refresh() {
     $('stTxt').textContent = '运行中';
     $('stTxt').className = '';
     $('urlLocal').textContent = r.localUrl || '—';
+    $('urlLan').textContent = r.lanUrl || '—';
     $('urlApp').textContent = r.appAddr || '—';
   } catch (e) {
     alive = false;
@@ -114,6 +123,7 @@ $('btnConfirmStop').onclick = async () => {
   $('stTxt').textContent = '已停止';
   $('stTxt').className = 'off';
   $('urlLocal').textContent = '—';
+  $('urlLan').textContent = '—';
   $('urlApp').textContent = '—';
 };
 
@@ -130,6 +140,7 @@ function fallbackCopy(text, cb) {
   document.body.removeChild(ta); cb();
 }
 $('btnCopy1').onclick = () => copy($('urlLocal').textContent, $('btnCopy1'));
+$('btnCopy3').onclick = () => copy($('urlLan').textContent, $('btnCopy3'));
 $('btnCopy2').onclick = () => copy($('urlApp').textContent, $('btnCopy2'));
 
 refresh();
