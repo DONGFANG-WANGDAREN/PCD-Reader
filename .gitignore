@@ -12,6 +12,7 @@ other/
 build/
 app/build/
 *.apk
+!MindCloud Go/MindCloudGo_V1.6.12.apk
 *.ap_
 *.dex
 *.class
