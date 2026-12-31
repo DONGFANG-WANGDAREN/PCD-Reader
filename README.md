@@ -114,3 +114,7 @@ cd PCD2/android && ./gradlew assembleDebug
 - **大文件走 Git LFS**：`Map/map.pcd`（252 MB）、`MindCloud Go/MindCloudGo_V1.6.12.apk`（121 MB）、所有 `*.so`（含 `libmcg_engine.so` 63 MB）。克隆前请安装 git-lfs：`git lfs install && git clone ...`。
 - `PCD1/cache/`、`PCD2/octree_cache_root/`、`build/`、`*.apk`（除 MindCloud Go 的）等自动生成内容已加入 `.gitignore`。
 - 带宽说明：服务端本机发文件可达 600 MB/s；手机 Wi-Fi 实测约 1.3 MB/s（瓶颈在 Wi-Fi 空口）；USB（adb）约 26 MB/s。
+
+## 许可证
+
+本项目采用 [MIT License](LICENSE)。
