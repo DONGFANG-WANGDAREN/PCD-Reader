@@ -373,13 +373,15 @@ PCD-Reader/
 ### 「PCD 硬件检测」App（`PCD HardTest/Android`）
 
 - 目的：**不用任何 pcd 文件**也能判断这台手机更适合 PCD1 还是 PCD2。
-- 位置：`PCD HardTest/android`（包名 `com.pcdreader.hardtest`，标签「PCD 硬件检测」）。
-- 测什么：
-  - CPU 单线程 / 多线程整数运算（Mops/s）
-  - 内存带宽（顺序读写 MB/s）
-  - 磁盘顺序读写（64MB，MB/s）
-  - 渲染能力：复用 `libpcdrender.so` 的八叉树渲染器，用 40 万点（PCD2 每帧预算）跑一帧计时
-  - 内存容量（`/proc/meminfo` MemTotal）
-- 判定：内存 ≥6GB 且 CPU 分 ≥45（或单线程 ≥45/多线程 ≥50）且综合分 ≥55 → 显示 **PCD2（八叉树）**；否则 **PCD1（体素）**。界面上只显示结论「PCD2（八叉树）」或「PCD1（体素）」+ 明细。
-- 实测（Xiaomi M2007J22C / Android 12 / 8 核 / 7.6GB）：CPU 单线程 145 Mops/s、多线程 455 Mops/s、内存带宽 1812 MB/s、磁盘 2516 MB/s、渲染 40 万点一帧 9ms → **PCD2（八叉树）**。
-- 构建：`cd "PCD HardTest/android" && ./gradlew :app:assembleDebug`（native 库同 PCD2 用 NDK 编三架构，已放在 `jniLibs/`）。
+- 位置：`PCD HardTest/android`（包名 `com.pcdreader.hardtest`，标签「PCD 硬件检测」）。界面只有一个「开始检测」按钮，结果只显示 **PCD2（八叉树）** 或 **PCD1（体素）**。
+- 测什么/怎么判：
+  - **内存**：总内存（`/proc/meminfo`）、可用内存、应用堆上限（`ActivityManager.getMemoryClass`）。
+  - **CPU**：单线程/多线程整数运算（Mops/s）。
+  - **渲染**：复用 `libpcdrender.so` 的八叉树渲染器，在 1280×2400 视口跑 **40 万点（= PCD2 每帧预算）**，native 内计时一帧。
+  - **建树**：用 50 万点合成 pcd 现场建一次八叉树，按线性比例推算 2203 万点（= `map.pcd`）的建树时间。
+- 判定（任一命中 → **PCD1**，全部通过 → **PCD2**）：
+  - 内存吃紧：总 < 4GB、或可用 < 1.2GB、或 **应用堆 < 320MB**（PCD2 节点 ~500MB + 原始 252MB，堆小的机子会被系统杀/OOM）
+  - 渲染 40 万点一帧 > 150ms（掉帧/卡顿）
+  - 建树推算 2203 万点 > 60 秒
+  - CPU 单线程 < 30 Mops/s，或综合分 < 55
+- 实测这台手机（Xiaomi M2007J22C / Android 12 / 8 核 / 7.6GB）：应用堆仅 256MB、内存可用 ~2.9GB → **判 PCD1（体素）**；与此前 PCD2 手机卡顿闪退的实际情况一致（闪退主因就是内存/堆吃紧 + 每帧 40 万点）。

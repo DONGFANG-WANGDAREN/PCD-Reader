@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
+#include <chrono>
 #include <vector>
 #include <algorithm>
 #include <unordered_map>
@@ -913,6 +914,22 @@ Java_com_pcdreader_hardtest_MainActivity_nativeOctAddNodeRaw(JNIEnv* env, jobjec
     int total = 0;
     for (auto& e : g_octNodes) total += e.count;
     return total;
+}
+
+// 计时一帧渲染 (native 内计时, 返回毫秒; 同时清 g_octDirty 状态不受影响)
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_pcdreader_hardtest_MainActivity_nativeRenderTimedMs(JNIEnv*, jobject) {
+    if (g_octMode) {
+        auto t0 = std::chrono::steady_clock::now();
+        renderOctreeFrame();
+        auto t1 = std::chrono::steady_clock::now();
+        return (jdouble) std::chrono::duration<double, std::milli>(t1 - t0).count();
+    } else {
+        auto t0 = std::chrono::steady_clock::now();
+        renderFrame();
+        auto t1 = std::chrono::steady_clock::now();
+        return (jdouble) std::chrono::duration<double, std::milli>(t1 - t0).count();
+    }
 }
 
 // 已画点数
