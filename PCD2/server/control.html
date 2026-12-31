@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PCD#2 服务</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #0b0f14; color: #cfe3ff;
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .wrap { max-width: 460px; margin: 0 auto; padding: 42px 20px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: #6a8dbb; font-size: 12px; margin-bottom: 22px; }
+  .card { background: #111a25; border: 1px solid #223449; border-radius: 14px; padding: 18px; margin-bottom: 14px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .state { font-size: 14px; }
+  .state b { color: #7fd1ff; }
+  .state b.off { color: #ff8a8a; }
+  /* 开关 */
+  .switch { position: relative; width: 62px; height: 34px; flex: 0 0 auto; }
+  .switch input { display: none; }
+  .switch i { position: absolute; inset: 0; background: #243447; border-radius: 34px; cursor: pointer; transition: .15s; }
+  .switch i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 28px; height: 28px;
+    border-radius: 50%; background: #cfe3ff; transition: .15s; }
+  .switch input:checked + i { background: #1f5fd0; }
+  .switch input:checked + i::after { left: 31px; background: #fff; }
+  .url { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+  .url code { flex: 1; background: #0a1018; border: 1px solid #223449; border-radius: 8px; padding: 9px 10px;
+    font-size: 14px; color: #7fd1ff; word-break: break-all; }
+  .lbl { font-size: 12px; color: #8ab4e8; margin-bottom: 3px; }
+  button { background: #182636; color: #cfe3ff; border: 1px solid #35557f; border-radius: 8px;
+    padding: 8px 12px; font-size: 12px; cursor: pointer; }
+  button:active { background: #22364f; }
+  .small { font-size: 11px; color: #5b7aa3; margin-top: 14px; line-height: 1.6; }
+  .stopConfirm { display: none; margin-top: 12px; background: #2a1414; border: 1px solid #7a3333;
+    border-radius: 10px; padding: 12px; }
+  .stopConfirm .row button.danger { background: #7a2a2a; border-color: #b04a4a; color: #ffd0d0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>PCD#2 服务</h1>
+  <div class="sub">PCD#2（八叉树按需策略）· 开启后手机与浏览器才能看到点云</div>
+
+  <div class="card">
+    <div class="row">
+      <div class="state">服务状态：<b id="stTxt" class="off">已停止</b></div>
+      <label class="switch"><input type="checkbox" id="sw"><i></i></label>
+    </div>
+    <div class="stopConfirm" id="stopBox">
+      <div style="font-size:13px;margin-bottom:10px">停止服务后手机将断开。确定停止？</div>
+      <div class="row">
+        <button id="btnCancelStop">取消</button>
+        <button id="btnConfirmStop" class="danger">停止服务</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="lbl">本机浏览器访问地址（电脑查看器）</div>
+    <div class="url">
+      <code id="urlLocal">—</code>
+      <button id="btnCopy1">复制</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="lbl">手机 App 连接地址</div>
+    <div class="url">
+      <code id="urlApp">—</code>
+      <button id="btnCopy2">复制</button>
+    </div>
+  </div>
+
+  <div class="small">手机与电脑连同一个 Wi-Fi，在 App 的「服务器」里填入上面的手机地址即可。</div>
+</div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let info = null;
+let alive = true; // 服务是否仍在响应
+
+async function refresh() {
+  try {
+    const r = await (await fetch('/api/server-info')).json();
+    info = r;
+    alive = true;
+    $('sw').checked = true;
+    $('stTxt').textContent = '运行中';
+    $('stTxt').className = '';
+    $('urlLocal').textContent = r.localUrl || '—';
+    $('urlApp').textContent = r.appAddr || '—';
+  } catch (e) {
+    alive = false;
+    $('sw').checked = false;
+    $('stTxt').textContent = '已停止';
+    $('stTxt').className = 'off';
+  }
+}
+
+$('sw').onchange = () => {
+  if ($('sw').checked) return; // 停止走确认流程
+  $('sw').checked = true;      // 先恢复，等确认
+  $('stopBox').style.display = 'block';
+};
+$('btnCancelStop').onclick = () => { $('stopBox').style.display = 'none'; $('sw').checked = true; };
+$('btnConfirmStop').onclick = async () => {
+  $('stopBox').style.display = 'none';
+  try { await fetch('/api/shutdown'); } catch (e) {}
+  // 服务关闭后页面变灰
+  alive = false;
+  $('sw').checked = false;
+  $('stTxt').textContent = '已停止';
+  $('stTxt').className = 'off';
+  $('urlLocal').textContent = '—';
+  $('urlApp').textContent = '—';
+};
+
+function copy(text, btn) {
+  const done = () => { const t = btn.textContent; btn.textContent = '已复制'; setTimeout(() => btn.textContent = t, 1200); };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+  } else fallbackCopy(text, done);
+}
+function fallbackCopy(text, cb) {
+  const ta = document.createElement('textarea');
+  ta.value = text; document.body.appendChild(ta); ta.select();
+  try { document.execCommand('copy'); } catch (e) {}
+  document.body.removeChild(ta); cb();
+}
+$('btnCopy1').onclick = () => copy($('urlLocal').textContent, $('btnCopy1'));
+$('btnCopy2').onclick = () => copy($('urlApp').textContent, $('btnCopy2'));
+
+refresh();
+// 服务被外部停止时页面自动变灰
+setInterval(async () => {
+  if (!alive) return;
+  try { await fetch('/api/server-info', { cache: 'no-store' }); }
+  catch (e) { alive = false; $('sw').checked = false; $('stTxt').textContent = '已停止'; $('stTxt').className = 'off'; }
+}, 3000);
+</script>
+</body>
+</html>

@@ -1,0 +1,209 @@
+# PCD1 / PCD2 说明文档
+
+同一份点云 `Map/map.pcd`（约 2203 万点，252 MB）的两种查看方案。文档分**手机 APP**与**网页 APP**两大部分，每部分说明 PCD1 与 PCD2 的数据获取 → 处理 → 显示策略。
+
+---
+
+## 〇、一图流：PCD1 与 PCD2 的一句话
+
+| | PCD1 | PCD2 |
+| --- | --- | --- |
+| 核心思想 | **体素网格**：整屏统一 LOD 的规则点阵 | **八叉树**：按空间切块 + 每节点独立 LOD（仿 MindCloud Go） |
+| 数据来源 | 服务器发原始 `.pcd`（252MB）→ 本地体素化成 `.pcdi` | 服务器发原始 `.pcd`（252MB）→ 本地建八叉树 |
+| 数据在谁手里 | 全量接收后在本地处理，之后渲染不再联网 | 全量接收后在本地处理，之后渲染不再联网 |
+| 服务端 | 只发文件（+ 网页查看器/控制页） | 只发文件（+ 网页查看器/控制页） |
+| 观感 | 均匀、点阵感、满 | 真实点云、细节多、有颗粒感 |
+
+**一句话**：两边都是「**全量接收原始 pcd → 本地建索引 → 本地渲染**」，区别只在索引结构（体素 vs 八叉树）和选层策略（整屏统一 LOD vs 每节点 SSE/密度/预算），以及手机/网页上的运行载体（native C++ / 浏览器 JS）。
+
+### 数据源只有两种（手机与网页一致）
+
+| 来源 | 手机 APP | 网页 APP |
+| --- | --- | --- |
+| **① 服务器** | 手机连电脑服务（8770 / 8782），`GET /files/<name>/pcd` | 浏览器自动加载 `/files` 列表里的 `Map/map.pcd` |
+| **② 本地导入** | 点「导入 pcd」从手机文件管理选（默认定位 `PCD/` 目录，即 `PCD/map.pcd`） | 点「导入 pcd 文件」选本地文件（默认选项目 `Map/map.pcd`） |
+
+---
+
+# 一、PCD1 和 PCD2 手机 APP
+
+## 1. 共同点
+
+| 项目 | 说明 |
+| --- | --- |
+| 包名 | PCD1 `com.pcdreader.viewer` / PCD2 `com.pcdreader.viewer2`（两个独立 App，私有目录互不可见） |
+| 服务端口 | 8770（PCD1）/ 8782（PCD2） |
+| 数据源 | 服务器（`Map/map.pcd`）或本地导入（`PCD/map.pcd`） |
+| 初始状态 | **默认黑色背景、不显示任何文字**；点「重新加载」或有历史时才加载 |
+| 「重新加载」 | **只加载本次会话中选择过的外部数据**（上次是服务器就重连服务器、上次是导入就重载该本地文件）；**本次会话没选过（含刚重新打开 App）→ 只 toast「无上一次外部数据记录，请点「导入 pcd」或选择服务器文件」，不自动走服务器** |
+| 启动后 | 每次重新打开 App 都没有上一次记录（会话内存态，不写 SharedPreferences） |
+| 右上角文件名 | 按钮列顶部的 spinner 显示当前文件：服务器 `map.pcd  (252MB)`，本地导入 `map.pcd  (252MB)`（同样带大小） |
+| 进度提示 | 状态栏显示 `服务器：下载原始点云 pcd… 45% (120.3/252.2 MB) · 1.2 MB/s`；本地导入显示 `本地导入：复制 map.pcd… 45% (…)`；建树/体素化显示百分比与 MB |
+| 渲染 | 纯 CPU 软光栅 + z-buffer，32 位颜色缓冲 + 深度缓冲；点 = 屏幕像素方块 splat |
+| 交互 | 单指拖拽旋转、双指捏合缩放/平移、双击复位；X/Y/Z 截面；点大小滑条 0.1×~2.0×；标点（点击拾取最近点 → 填名称/描述 → 保存）；点位保存/清点 |
+| 配色 | 白为主黄为辅，`w=clamp((h-0.08)/0.5,0,1)`, `r=250-4w, g=244-56w, b=228-198w`，再乘亮度 `br=0.56+0.44*dens`（dens 由 2m 网格密度决定） |
+| 坐标 | 索引以 m 存储，渲染换算 mm 投影 |
+| 初始视距 | `dist = 最大边长 × 1.25`，`el = 1.35`（「重置」同值） |
+| 点大小 | native `dotPx = clamp(W/1080*1.1*dotScale, 0.5, 4.5)`，`<0.6` 时单像素单点 |
+| 标点拾取 | native `nativePick`：把已加载点投影到屏幕，取像素容差 14px 内**深度最近**的点 |
+
+## 2. PCD1 手机 APP 策略
+
+### 获取数据
+- 点「服务器」→ 输入地址确认 → 自动 `refreshFiles(true)` 抓文件列表 → 默认选第一个（`map.pcd`）→ **`GET /files/<name>/pcd` 全量下载原始 252MB pcd**（`PcdServerClient.downloadPcd`，每次真实下载、不复用旧缓存，带 `BytesListener` 回调：已下载字节/总量/实时速度）。
+- 点「导入 pcd」→ 系统文件选择器（默认定位 `PCD` 目录）→ 复制到私有目录 `files/import_<name>` → 统计总量 `OpenableColumns.SIZE` → 同样带 MB/速度进度。
+- 下载的原始 pcd 存 `files/src_<name>`。
+
+### 处理数据
+- 本地**体素化**：`nativeBuildPcdiLocal`（`jni/local_pcdi.cpp`，移植 `pcd_index.cpp`）：
+  1. 读原始点，算包围盒；
+  2. 3 级体素网格：`cell = 1200mm << l`（LOD0 粗 ~ LOD2 细；即 4800 / 2400 / 1200 mm）；
+  3. 每体素求质心做主点，输出 K 个点（LOD0=2 / LOD1=3 / LOD2=5，主点 + 绕主点随机方向抖动点，半径 0.3 格）— 形成点团；
+  4. 颜色按共用公式（质心高度 + 体素内点数密度）；
+  5. 写 `.pcdi`（头 + 每级 `u16 grid[]` 指向主节点 + `NodePacked[]`，10 字节/点：i16 dx,dy,dz + u16 rgb565 + u16 flags）。
+- 产物 `files/import_index.pcdi` / `files/src_<name>.pcdi`，native `nativeLoadIndex` 读入内存。
+
+### 显示数据
+- 整屏统一 LOD：`nativeSetLodByDistance` / 网页 `pickLod()`：`n = dist/ext`，`n>4.5` 用最粗、`n>3.0` 用中间、否则最细。
+- 渲染：遍历当前 LOD 网格每个非空体素 → 读 K 个点 → 截面过滤 → 投影 → z-buffer → 方形 splat 写像素。
+- 点大小滑条 `dotSeek`，范围 0.1×~2.0×。
+- 耗时参考：导入体素化瞬时完成；首次服务器下载 252MB 受 Wi-Fi 限速（实测 1.3 MB/s 量级，约 3 分钟；USB adb 直连可到 26 MB/s）。
+
+## 3. PCD2 手机 APP 策略
+
+### 获取数据
+- 默认模式 `MODE_BUILD_ON_PHONE`（还有 `MODE_LOCAL_OCT` / `MODE_SERVER` 兼容路径，界面不暴露）。
+- 点「服务器」→ 输入地址确认 → 自动抓列表 → 默认第一个文件 → **`GET /files/<name>/pcd` 全量下载原始 252MB pcd**（每次真实下载，不复用，带 MB/速度进度）。
+- 点「导入 pcd」→ 文件选择器（`INITIAL_URI` 定位 `primary:PCD`）→ 复制到 `files/import_<name>`（带 MB/速度进度）。
+- 源文件存 `files/src_<name>` 或 `files/import_<name>`；`srcFileBytes` 记大小。
+
+### 处理数据
+- **手机本地建八叉树**：`nativeBuildLocal`（`jni/local_build.cpp`，移植 `octree_index.cpp`），参数 `maxDepth=4`、`basePoints=2000`：
+  1. 读 2203 万点（0.5s），2m 网格密度着色（共用公式）；
+  2. 递归 8 叉细分：节点点数 > 2000 且深度 < 4 时切 8 子节点；父节点保留 1/8 抽稀代表点；
+  3. 每节点 6 级 LOD：LOD l 点数 `max(1, count>>l)`，LOD0=全量 → LOD5≈1/32；
+  4. 每点 8 字节（u16 dx,dy,dz 相对节点 bbox + rgb565），按 LOD 连续写 `nodes.bin`；
+  5. `index.bin` 每节点 72 字节（bbox 6f + depth + child[8] + offset + count + lodCount）。
+- 实测：**22M 点 / 800 节点（叶 665）/ 496MB `nodes.bin` / 约 20~21 秒**，`index.bin` 与服务器 `octree_index` 产物字节一致。
+- 产物存 `files/oct_<name>/{index.bin, nodes.bin}`（导入为 `files/oct_import/`）；`LocalOctree.java` 解析索引并 `mmap` 节点文件。
+
+### 显示数据
+- `requestLocalQuery`（手机本地，不请求服务端）：
+  1. 视锥投影叶子节点包围盒 8 角点 → 屏幕包围盒/投影面积 `area`；
+  2. **SSE 选层**：`need = (P*sse_factor/sse)^2`，取 `count>>l` 满足的最粗 l（sse 默认 2.0）；
+  3. **屏幕密度上限**：`density = 0.075 * (2/sse)^2`，取 `l = max(l_sse, l_den)`；`want = area*density*kpx`，`kpx = clamp(W*H/(1600*857), 0.2, 1.15)`；
+  4. **预算截断**：预算 **40 万点**，超预算时按「点数/面积比」最高节点逐级加粗；
+  5. 从 mmap 读节点点（每批 ≤40000 点）→ `nativeOctAddNodes` 批量 JNI 上传 → `nativeOctKeep` 清不可见节点。
+- 触摸交互中不查询，松手 220ms 后查；`want` 变化 <15% 沿用旧节点。
+- 实测：一次本地查询约 **7~48ms** 计算 + **68~174ms** 读点（570~627 节点 / 35~40 万点）。
+- 渲染：`renderOctreeFrame()` 遍历 `g_octNodes`（`uint8` 颜色省内存），投影 + z-buffer + 方形点 + 截面 + 点位标记；增量重绘（相机不变只画新增节点）。
+- 标点：`nativePick` 的**八叉树分支**（`g_octMode` 时遍历 `g_octNodes` 点集拾取，容差 14px、取最近深度），不在体素索引里找（八叉树模式 `g_idx.levels` 为空）。
+- 缓存：再次打开直接加载本地 `oct_<name>` 缓存，不重建。
+
+## 4. 手机端 PCD1 vs PCD2 对比
+
+| 维度 | PCD1 | PCD2 |
+| --- | --- | --- |
+| 索引结构 | `.pcdi`（约 4.8MB）：3 级体素网格 + 每体素 K 点 | `index.bin`（57KB）+ `nodes.bin`（496MB） |
+| 建索引耗时 | 体素化瞬时（几十 ms） | 建树 ~20~21 秒 |
+| 选层 | 整屏统一 LOD（3 级） | 每节点独立 LOD（6 级），SSE + 密度 + 预算 |
+| 查询 | 不需要（全量在本地） | 本地查询 7~48ms + 读点 68~174ms / 次 |
+| 数据量（内存） | ~4.8MB | ~496MB mmap 文件 |
+| 渲染点数 | 约 9.4 万主点×K | 35~40 万点（预算上限 40 万） |
+| 标点拾取 | 体素网格（g_idx.levels） | 八叉树点集（g_octNodes） |
+| 观感 | 均匀点阵感 | 真实点云、细节多 |
+
+---
+
+# 二、PCD1 和 PCD2 网页 APP
+
+## 1. 共同点
+
+| 项目 | 说明 |
+| --- | --- |
+| 入口 | PCD1 `http://<ip>:8770/viewer`，PCD2 `http://<ip>:8782/viewer`（服务开关页在 `/`） |
+| 数据源 | **① 服务器**（自动 `/files` → `Map/map.pcd`） / **② 本地导入**（「导入 pcd 文件」选本地 pcd） |
+| 数据流 | **全量接收原始 pcd → 浏览器本地建索引 → 浏览器本地渲染**，服务端只发文件不参与处理 |
+| HUD 标签 | `[数据源:服务器...]` / `[数据源:本地导入...]`，带文件大小 `(252.2 MB)` |
+| 渲染 | 浏览器 Canvas + `ImageData` 软光栅（`Uint32` 视图交换 RGBA 写回）、z-buffer、方形 splat |
+| 交互 | 单指拖动旋转、双指缩放/平移、双击复位、X/Y/Z 截面、点大小滑条、点击标点（弹窗填名称/描述）、导出/导入点位（localStorage） |
+| 配色 | 与手机端同样的白主黄辅公式 |
+| 服务端 | 只发文件 + 控制页/开关/文件列表；**不做任何压缩/建树/体素化** |
+| 首次打开 | 无 IP 差异：页面打开即自动加载服务器上的 `map.pcd`（`boot()` → `/files` → 第一个文件） |
+
+## 2. PCD1 网页策略
+
+- **数据**：`loadFile(nm)` → `GET /files/<name>/pcd` **全量下载原始 252MB**（流式 `getReader()` 读，进度显示下载 MB/总 MB）→ 本地体素化（`pcdi_build.js` 的 `buildPcdiFromPcd`，移植 `pcd_index.cpp`，与手机 `local_pcdi.cpp` 同算法：3 级体素 4800/2400/1200mm、每体素 K=2/3/5 点抖动团）→ `parsePcdi()` 解析 → 整屏统一 LOD 渲染。
+- **本地导入**：`importPcdFile(file)` → `file.arrayBuffer()` → 同一个 `buildPcdiFromPcd` → `parsePcdi` → 渲染。
+- **选层/渲染**：`pickLod()` 按相机距离（`n=dist/ext`）选整屏 LOD；渲染遍历当前 LOD 非空体素画 K 个点，z-buffer。
+- **标点/截面/点大小**：全在本地；点位存 localStorage（`pcd_marks_v1`）。
+- **小优化**：`render()` 有渲染签名快速路径（相机/截面/点大小/视口都没变时跳过整屏重绘，但会先 `updateLabels(); updateHud();` 更新标签与 HUD）。
+
+## 3. PCD2 网页策略
+
+- **数据**：`loadFile(nm)` → `GET /files/<name>/pcd` **全量下载原始 252MB** → **浏览器本地建八叉树**（`octree_build.js` 的 `buildOctreeFromPcd`，与手机 `local_build.cpp` 同算法：2m 密度着色 → 递归 8 叉 maxDepth=4/basePoints=2000 → 每节点 6 级 LOD 编码）→ `applyLocalIndex()` 设置 `localMode=true` → `localQuery()` 本地查询。
+- **本地导入**：`importPcdFile(file)` 同理。
+- **本地查询** `localQuery(cv)`（不调服务端）：
+  1. 视锥投影叶子节点 AABB → 面积 `area`；
+  2. SSE 选层（sse=2.0）；屏幕密度上限 `dens = 0.075*(2/sse)^2`，`kpx = clamp(W*H/(1600*857),0.2,1.15)`；`want = area*dens*kpx`；
+  3. 预算 **150 万点** 截断；
+  4. 本地 `localReadNode()` 从内存 `Uint8Array` 解码（u16 dxyz + rgb565），每批 ≤40000 点，边读边画。
+- **渲染**：`rebuildDraw()` 把已加载节点合成连续 `Float32Array xyz + Uint8Array rgb`；`render()` 遍历投影 + z-buffer + 方形点；`Uint32` 写像素；渲染签名快速路径（不变则只 `updateLabels(); updateHud()`）。
+- **标点**：`pickPoint()` 遍历 `drawPts` 投影找 18px 容差内最近深度点 → 弹框填名称/描述 → 保存 → 标签（`#labels` 容器里的 `.marker-label` div，`const labels=[]` 数组管理）。
+- 网页版建树实测很慢：22M 点纯 JS 单线程在 Mac 上 **约 110 秒**（Node 同算法：建八叉树 76s + LOD 编码 27s），因为 JS 单线程 + 大数据；手机 native C++ 建树只要 ~21 秒。这是浏览器 JS 的限制（不是浏览器性能差），可通过优化算法/Web Worker/WASM 改善。
+
+## 4. 网页端 PCD1 vs PCD2 对比
+
+| 维度 | PCD1 网页 | PCD2 网页 |
+| --- | --- | --- |
+| 浏览器端建索引 | `pcdi_build.js`：体素化（快，瞬时） | `octree_build.js`：建八叉树（纯 JS 约 110 秒） |
+| 索引结构 | 3 级体素（4800/2400/1200mm） | 800 节点八叉树，6 级 LOD |
+| 选层 | 整屏统一 LOD（`pickLod` 按距离） | 每节点 SSE + 密度 + 预算（150 万点） |
+| 数据流 | 全量 252MB → 本地处理 | 全量 252MB → 本地处理 |
+| 渲染量 | ~9.4 万主点 × K | ~10 万~70 万点（随视角） |
+| 点大小 | `rad = clamp(W/1080*0.75*(1+超出距离*0.06),0.55,1.3)*dotScale` | 同左 |
+| 标点 | 点击拾取（本地点集） | `localQuery` 加载的点集拾取，标签可点编辑 |
+| 观感 | 均匀点阵感 | 真实点云、细节更多 |
+
+---
+
+## 三、服务端（两边一样，只发文件）
+
+| 接口 | 用途 |
+| --- | --- |
+| `GET /`、`/viewer`、`/control`、`/api/server-info`、`/api/config`、`/api/shutdown`、`/desktop` | 控制页、查看器、开关、文件列表/配置 |
+| `GET /files` | 文件列表（`Map` 目录下 `*.pcd`） |
+| `GET /files/<name>/pcd` | **发原始 `.pcd`**（252MB，支持 Range，1MB 分块，`TCP_NODELAY`+4MB send buf） |
+| `GET /pcdi_build.js`（PCD1）/ `GET /octree_build.js`（PCD2） | 网页本地建索引脚本 |
+| `GET /progress` | 转换进度 JSON |
+| 旧接口（保留，网页已不走）：PCD1 `/files/<name>/pcdi|meta|points`；PCD2 `/octree/<name>/info|query|nodes|nodes_batch|progress` | 只读预生成缓存/兼容 |
+
+- 服务参数：PCD1 `--port 8770 --dir Map --cache PCD1/cache`；PCD2 `--port 8782 --dir Map --cache PCD2/octree_cache_root`。
+- `octree_cache_root/oct_<hash>/` 里预生成的 `index.bin`+`nodes.bin` 仅供旧路径/兼容，手机和网页都不依赖它（手机/网页已改成自己本地建树）。
+- 带宽：服务端本机 localhost 发文件可达 600MB/s；手机 Wi-Fi 实测 ~1.3MB/s（瓶颈在 Wi-Fi 空口，不是服务端）；USB adb 直连 ~26MB/s。
+
+---
+
+## 四、目录与主要文件
+
+```
+PCD-Reader/
+├── Map/map.pcd                 共用点云（2203 万点，约 252MB）
+├── PCD1/                       PCD1
+│   ├── server/{server.py, viewer.html, pcdi_build.js, control.html, pcd_index.cpp, pcd_index}
+│   ├── android/                手机 App（com.pcdreader.viewer）
+│   │   └── app/src/main/{java/.../{MainActivity,PcdServerClient}.java, jni/{pcd_render.cpp, local_pcdi.cpp}}
+│   └── cache/                  .pcdi 索引缓存
+├── PCD2/                       PCD2
+│   ├── server/{server.py, viewer.html, octree_build.js, control.html, octree_index.cpp, octree_index}
+│   ├── android/                手机 App（com.pcdreader.viewer2）
+│   │   └── app/src/main/{java/.../{MainActivity,LocalOctree,PcdServerClient}.java, jni/{pcd_render.cpp, local_build.cpp}}
+│   └── octree_cache_root/      八叉树缓存（index.bin + nodes.bin）
+├── MindCloud Go/               参考 APK 反编译产物与《MindCloudGo_数据策略.md》
+├── other/                      截图与 .miora 文件
+├── PCD1_PCD2_说明.md           本文档
+└── .workbuddy/                 项目记忆日志
+```
+
+- 桌面入口：`PCD服务开关.app`、`PCD查看器.app`、`PCD#2服务开关.app`、`PCD#2查看器.app`。
+- 可调环境变量：`PCD2_DENSITY`（默认 0.075，屏幕密度上限）。

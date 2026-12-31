@@ -1,0 +1,117 @@
+.class public final Lz0/D;
+.super Lz0/t;
+.source "SourceFile"
+
+
+# instance fields
+.field public final synthetic b:Lz0/y;
+
+.field public final synthetic c:LH0/c;
+
+
+# direct methods
+.method public constructor <init>(LH0/c;Lz0/y;Lz0/y;)V
+    .locals 0
+
+    .line 1
+    iput-object p1, p0, Lz0/D;->c:LH0/c;
+
+    .line 2
+    .line 3
+    iput-object p3, p0, Lz0/D;->b:Lz0/y;
+
+    .line 4
+    .line 5
+    invoke-direct {p0, p2}, Lz0/t;-><init>(Lz0/y;)V
+
+    .line 6
+    .line 7
+    .line 8
+    return-void
+.end method
+
+
+# virtual methods
+.method public final e(J)Lz0/x;
+    .locals 8
+
+    .line 1
+    iget-object v0, p0, Lz0/D;->b:Lz0/y;
+
+    .line 2
+    .line 3
+    invoke-interface {v0, p1, p2}, Lz0/y;->e(J)Lz0/x;
+
+    .line 4
+    .line 5
+    .line 6
+    move-result-object p1
+
+    .line 7
+    new-instance p2, Lz0/x;
+
+    .line 8
+    .line 9
+    new-instance v0, Lz0/z;
+
+    .line 10
+    .line 11
+    iget-object v1, p1, Lz0/x;->a:Lz0/z;
+
+    .line 12
+    .line 13
+    iget-wide v2, v1, Lz0/z;->a:J
+
+    .line 14
+    .line 15
+    iget-wide v4, v1, Lz0/z;->b:J
+
+    .line 16
+    .line 17
+    iget-object v1, p0, Lz0/D;->c:LH0/c;
+
+    .line 18
+    .line 19
+    iget-wide v6, v1, LH0/c;->l:J
+
+    .line 20
+    .line 21
+    add-long/2addr v4, v6
+
+    .line 22
+    invoke-direct {v0, v2, v3, v4, v5}, Lz0/z;-><init>(JJ)V
+
+    .line 23
+    .line 24
+    .line 25
+    new-instance v1, Lz0/z;
+
+    .line 26
+    .line 27
+    iget-object p1, p1, Lz0/x;->b:Lz0/z;
+
+    .line 28
+    .line 29
+    iget-wide v2, p1, Lz0/z;->a:J
+
+    .line 30
+    .line 31
+    iget-wide v4, p1, Lz0/z;->b:J
+
+    .line 32
+    .line 33
+    add-long/2addr v4, v6
+
+    .line 34
+    invoke-direct {v1, v2, v3, v4, v5}, Lz0/z;-><init>(JJ)V
+
+    .line 35
+    .line 36
+    .line 37
+    invoke-direct {p2, v0, v1}, Lz0/x;-><init>(Lz0/z;Lz0/z;)V
+
+    .line 38
+    .line 39
+    .line 40
+    return-object p2
+.end method

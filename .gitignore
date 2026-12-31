@@ -1,0 +1,32 @@
+# ---- 用户指定忽略 ----
+other/
+
+# ---- 系统/编辑器 ----
+.DS_Store
+*.swp
+.idea/
+*.iml
+
+# ---- Android / Gradle 构建产物 (自动生成) ----
+.gradle/
+build/
+app/build/
+*.apk
+*.ap_
+*.dex
+*.class
+local.properties
+captures/
+
+# ---- 服务端运行产物/日志 (自动生成) ----
+.server.log
+.server_root_old.log
+__pycache__/
+*.pyc
+
+# ---- 索引/缓存 (自动生成, 可由 .pcd 重新生成) ----
+PCD1/cache/
+PCD2/octree_cache_root/
+
+# ---- 本地记忆/临时文件 ----
+.workbuddy/

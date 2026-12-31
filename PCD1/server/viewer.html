@@ -1,0 +1,862 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>PCD 点云查看器</title>
+<style>
+  .panel, .panel *, .hud, #hint { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; width: 100%; background: #0b0f14; overflow: hidden; color: #cfe3ff;
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  #cv { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  #topRow { position: absolute; z-index: 3; left: 0; right: 0; top: 8px; display: flex; gap: 8px;
+    padding: 0 8px; align-items: flex-start; pointer-events: none; }
+  #topRow > * { pointer-events: auto; }
+  .hud { flex: 1 1 auto; min-width: 0; font-size: 11px; line-height: 1.5;
+    background: rgba(10,16,24,.62); padding: 6px 9px; border-radius: 8px;
+    border: 1px solid rgba(90,140,220,.25); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hud b { color: #7fd1ff; font-weight: 600; }
+  .panel { flex: 0 0 auto; display: flex; flex-direction: column; gap: 5px;
+    align-items: stretch; width: 150px; max-width: 40vw; }
+  #secWrap { position: absolute; z-index: 3; top: 154px; right: 8px; width: 150px; }
+  button, select { background: rgba(20,30,44,.85); color: #cfe3ff; border: 1px solid rgba(90,140,220,.35);
+    border-radius: 8px; padding: 6px 6px; font-size: 12px; cursor: pointer; touch-action: manipulation;
+    width: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  button.on { background: #1f5fd0; border-color: #4d9bff; }
+  .row { display: flex; gap: 5px; align-items: center; flex-wrap: nowrap; justify-content: flex-end; width: 100%; }
+  .row button { flex: 1 1 0; }
+  .grid2 { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 5px; width: 100%; }
+  .grid2 button { min-width: 0; }
+  .grid2 button { width: 100%; padding: 6px 2px; }
+  .dotsize { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #9cc2f2;
+    background: rgba(10,16,24,.7); border: 1px solid rgba(90,140,220,.25); border-radius: 8px;
+    padding: 4px 8px; margin-top: 2px; width: 100%; box-sizing: border-box; }
+  .dotsize input[type=range] { flex: 1; min-width: 0; width: auto; accent-color: #4d9bff; }
+  #dotVal { width: 34px; text-align: right; color: #7fd1ff; }
+  .lbl { font-size: 12px; color: #8ab4e8; }
+#secCtl { display: flex; flex-direction: column; gap: 4px; background: rgba(10,16,24,.7);
+    padding: 8px 10px; border-radius: 10px; border: 1px solid rgba(90,140,220,.25); width: 100%; }
+  #secCtl label { font-size: 12px; color: #9cc2f2; display: flex; justify-content: space-between; gap: 8px; }
+  input[type=range] { width: 110px; accent-color: #4d9bff; }
+  #hint { position: absolute; z-index: 2; left: 50%; bottom: 14px; transform: translateX(-50%); font-size: 12px;
+    color: #6a8dbb; background: rgba(10,16,24,.6); padding: 5px 12px; border-radius: 12px; white-space: nowrap; }
+  #loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    flex-direction: column; gap: 10px; background: rgba(8,12,18,.88); font-size: 14px; z-index: 5; }
+  #loading.hide { display: none; }
+  .bar { width: 220px; height: 6px; border-radius: 3px; background: #1a2636; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0%; background: linear-gradient(90deg,#2f7bff,#63d2ff); }
+  .marker-label { position: absolute; z-index: 4; transform: translate(-50%, -130%); pointer-events: auto;
+    background: rgba(10,16,24,.88); border: 1px solid #ff9a3d; color: #ffe7cc; font-size: 12px;
+    padding: 3px 8px; border-radius: 8px; white-space: nowrap; cursor: pointer; display: none; }
+  .marker-dialog { position: absolute; z-index: 8; left: 50%; top: 50%; transform: translate(-50%,-50%);
+    width: 300px; max-width: 86vw; background: #12202e; border: 1px solid #3d6aa8; border-radius: 12px;
+    color: #e6f2ff; padding: 14px; display: none; box-shadow: 0 8px 40px rgba(0,0,0,.6); }
+  .marker-dialog h3 { margin: 0 0 8px; font-size: 15px; }
+  .marker-dialog .pos { color: #9cc2f2; font-size: 12px; margin-bottom: 8px; }
+  .marker-dialog input, .marker-dialog textarea { width: 100%; box-sizing: border-box; background: #0b1219;
+    border: 1px solid #35557f; color: #e6f2ff; border-radius: 6px; padding: 6px 8px; font-size: 13px;
+    margin-bottom: 8px; font-family: inherit; }
+  .marker-dialog .btns { display: flex; gap: 8px; justify-content: flex-end; }
+  .marker-dialog .btns button.del { margin-right: auto; border-color: #a84a4a; color: #ffb0b0; }
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div id="topRow">
+  <div class="hud" id="hud">初始化…</div>
+  <div class="panel">
+    <select id="fileSel" style="width:100%"></select>
+    <button id="btnImportPcd" style="width:100%">导入 pcd 文件</button>
+    <input id="pcdFileInput" type="file" accept=".pcd" style="display:none">
+    <div class="grid2">
+      <button id="btnTop">俯视</button>
+      <button id="btnReset">重置</button>
+      <button id="btnSec">截面</button>
+      <button id="btnSpin">旋转</button>
+      <button id="btnMark">标点</button>
+      <button id="btnClear">清点</button>
+      <button id="btnExport">导出点位</button>
+      <button id="btnImport">导入点位</button>
+    </div>
+    <div class="dotsize">
+      <span>点大小</span>
+      <input id="dotRange" type="range" min="10" max="200" value="100" step="5">
+      <span id="dotVal">1.0×</span>
+    </div>
+  </div>
+</div>
+<div id="secWrap" style="display:none">
+  <div id="secCtl">
+    <div class="row">
+      <button id="secX">X</button><button id="secY" class="on">Y</button><button id="secZ">Z</button>
+    </div>
+    <label>位置 <input id="secPos" type="range" min="0" max="1000" value="500"></label>
+    <label>朝向 <input id="secFlip" type="range" min="0" max="1" value="0" step="1" style="width:40px"></label>
+  </div>
+</div>
+<div id="hint">单指拖动旋转 · 双指缩放/平移 · 双击复位</div>
+<div id="labels"></div>
+<div class="marker-dialog" id="markerDlg">
+  <h3 id="mdTitle">新建点位</h3>
+  <div class="pos" id="mdPos">坐标</div>
+  <input id="mdName" placeholder="点位名称，如 1号门 / 充电桩">
+  <textarea id="mdNote" rows="2" placeholder="详细描述（可选）：朝向、高度、用途…"></textarea>
+  <div class="btns">
+    <button class="del" id="mdDel" style="display:none">删除</button>
+    <button id="mdCancel">取消</button>
+    <button id="mdSave" style="background:#1f5fd0;border-color:#4d9bff">保存</button>
+  </div>
+</div>
+<div id="loading"><div id="ldTxt">加载中…</div><div class="bar"><i id="ldBar"></i></div></div>
+
+<script src="pcdi_build.js"></script>
+<script>
+"use strict";
+// ============================================================
+//  PCD 点云查看器（服务端联动）——
+//   1. 从服务 /files/{name}/pcdi 下载多级 LOD 索引（约 4MB）
+//   2. 浏览器端解析索引、按 LOD 做软光栅渲染（z-buffer）
+//   3. 手势：单指旋转、双指捏合缩放、双指拖动平移、双击复位
+//   4. 截面：沿 X/Y/Z 轴切割，只显示保留侧
+//  （手机端 Android App 的逻辑完全相同，见 android/ 目录）
+// ============================================================
+
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const hud = document.getElementById('hud');
+
+let W = 1, H = 1, dpr = 1;
+let imgData = null, imgData32 = null, pix32 = null, zbuf = null;
+let index = null;        // 解析后的索引数据
+let name = null;
+let dataSource = 'server';   // 'server' 服务器 | 'import' 本地导入 (HUD 明确标出)
+let srcFileBytes = 0;         // 当前原始 pcd 文件大小 (字节)
+let lod = 0;             // 当前 LOD（0 最粗）
+let cam = { cx: 0, cy: 0, cz: 0, az: 0, el: 1.35, dist: 300000, fov: 55 };
+let sec = { on: false, axis: 'y', pos: 0.5, flip: 0 };
+let dotScale = 1.0;      // 点大小倍率 (0.3 ~ 3.0), 由"点大小"滑条控制
+let marks = [];          // {name, note, x, y, z} 世界 mm
+let markMode = false;
+let editIdx = -1;        // 对话框编辑的点位下标, -1 新建
+let drawing = false;
+let frameNo = 0, lastDraw = 0, dirty = true, pointsDrawn = 0;
+let lastDotScale = -1;   // 用于跳过点大小没变时的重绘
+let lastRenderSig = null;
+function segAxisHash() { return (sec.axis === 'x' ? 1 : sec.axis === 'y' ? 2 : 3); }
+let _lastError = '';
+window.addEventListener('error', e => { _lastError = e.message + ' @' + e.lineno; document.getElementById('hud').textContent = '脚本错误: ' + _lastError; });
+window.addEventListener('unhandledrejection', e => { _lastError = String(e.reason && e.reason.stack || e.reason); const d = document.getElementById('ldTxt'); if (d) d.textContent = '异常: ' + _lastError; });
+
+// ---------------- 索引解析 ----------------
+// 格式同 server/pcd_index.cpp: PCDI 头 + LevelMeta[] + 每级 (u16 grid + Node[10B])
+function parsePcdi(buf) {
+  const dv = new DataView(buf);
+  const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
+  if (magic !== 'PCDI') throw new Error('不是 PCDI 文件');
+  const version = dv.getUint32(4, true);
+  const bounds = [dv.getFloat32(12, true), dv.getFloat32(16, true), dv.getFloat32(20, true),
+                  dv.getFloat32(24, true), dv.getFloat32(28, true), dv.getFloat32(32, true)];
+  const cellMm = dv.getUint32(36, true);
+  const levelCount = dv.getUint32(40, true);
+  const totalPoints = Number(dv.getBigUint64(44, true));
+  let off = 52;
+  const levels = [];
+  for (let i = 0; i < levelCount; i++) {
+    const ncx = dv.getUint32(off + 16, true);
+    const rsv = dv.getFloat32(off + 24, true);
+    let kpt = (rsv >= 1.0 && rsv <= 16.0) ? Math.round(rsv) : 1;
+    if (kpt > 1 && ncx % kpt !== 0) kpt = 1;
+    levels.push({
+      cellMm: dv.getUint32(off, true), nx: dv.getUint32(off + 4, true), ny: dv.getUint32(off + 8, true),
+      nz: dv.getUint32(off + 12, true), nodeCount: ncx, kpt: kpt, off: off
+    });
+    off += 28;
+  }
+  for (const lv of levels) {
+    lv.gridOffset = off;
+    // 文件字节偏移可能不是 2 的倍数，Uint16Array 要求对齐，用 DataView 逐项读避免对齐异常
+    const gn = lv.nx * lv.ny * lv.nz;
+    lv.grid = new Uint16Array(gn);
+    for (let k = 0; k < gn; k++) lv.grid[k] = dv.getUint16(off + k * 2, true);
+    off += gn * 2;
+    lv.nodesOffset = off;
+    // 每 node 10 字节: i16 dx,dy,dz + u16 rgb565 + u16 flags
+    lv.nodes = new DataView(buf, off, lv.nodeCount * 10);
+    lv.colors = new Uint32Array(lv.nodeCount);
+    for (let k = 0; k < lv.nodeCount; k++) {
+      const c = lv.nodes.getUint16(k * 10 + 6, true);
+      const r5 = Math.round(((c >> 11) & 31) * 255 / 31), g6 = Math.round(((c >> 5) & 63) * 255 / 63), b5 = Math.round((c & 31) * 255 / 31);
+      lv.colors[k] = (0xFF000000 | (r5 << 16) | (g6 << 8) | b5) >>> 0;
+    }
+    off += lv.nodeCount * 10;
+  }
+  return { version, bounds, cellMm, levelCount, totalPoints, levels,
+    minX: bounds[0], minY: bounds[1], minZ: bounds[2], maxX: bounds[3], maxY: bounds[4], maxZ: bounds[5] };
+}
+
+// ---------------- 视口 ----------------
+function resize() {
+  const r = cv.getBoundingClientRect();
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = Math.max(1, Math.floor(r.width * dpr));
+  H = Math.max(1, Math.floor(r.height * dpr));
+  cv.width = W; cv.height = H;
+  pix32 = new Uint32Array(W * H);
+  zbuf = new Float32Array(W * H);
+  imgData = ctx.createImageData(W, H);
+  imgData32 = new Uint32Array(imgData.data.buffer);
+  dirty = true;
+}
+
+// ---------------- 相机 ----------------
+// 约定: 相机位置 = 注视点 + dist * dir, dir 指向相机:
+//   dir = (-cos el*sin az, -cos el*cos az, sin el)  (az=0,el=90° => 正上方俯视, 屏幕右=+X, 上=+Y)
+function camPos(c) {
+  const ce = Math.cos(c.el), se = Math.sin(c.el), ca = Math.cos(c.az), sa = Math.sin(c.az);
+  return [c.cx - ce * sa * c.dist, c.cy - ce * ca * c.dist, c.cz + se * c.dist];
+}
+function camBasis(c) {
+  const ce = Math.cos(c.el), se = Math.sin(c.el), ca = Math.cos(c.az), sa = Math.sin(c.az);
+  const F = [ce * sa, ce * ca, -se];           // 前向(注视点方向)
+  let R = [F[1], -F[0], 0];                    // 右 = normalize(cross(F, up))
+  let rl = Math.hypot(R[0], R[1]);
+  if (rl < 1e-5) { R = [1, 0, 0]; rl = 1; }
+  R = [R[0] / rl, R[1] / rl, 0];
+  const U = [R[1] * F[2] - 0 * F[1], 0 * F[0] - R[0] * F[2], R[0] * F[1] - R[1] * F[0]];
+  return { F, R, U };
+}
+
+function fitView() {
+  if (!index) return;
+  const b = index;
+  cam.cx = (b.minX + b.maxX) / 2 * 1000; cam.cy = (b.minY + b.maxY) / 2 * 1000; cam.cz = (b.minZ + b.maxZ) / 2 * 1000;
+  const ext = Math.max(b.maxX - b.minX, b.maxY - b.minY, b.maxZ - b.minZ) * 1000;
+  // 按视口宽高比取最小视场算距离, 保证完整显示且尽量贴近
+  const aspect = W / Math.max(1, H);
+  const fovY = 55 * Math.PI / 180;
+  const fovX = 2 * Math.atan(Math.tan(fovY / 2) * aspect);
+  const fmin = Math.min(fovY, fovX);
+  cam.dist = (0.5 * Math.sqrt((b.maxX - b.minX) ** 2 + (b.maxY - b.minY) ** 2 + (b.maxZ - b.minZ) ** 2) * 1000) / Math.sin(fmin / 2) * 0.62;
+  cam.az = 0; cam.el = 1.42; cam.fov = 55;
+  sec.pos = 0.5; sec.flip = 0;
+  updateSecCtl();
+  dirty = true;
+}
+
+// 自动 LOD：按相机距离选最粗也够用的层级
+function pickLod() {
+  if (!index) return 0;
+  const ext = Math.max(index.maxX - index.minX, index.maxY - index.minY, index.maxZ - index.minZ) * 1000;
+  const n = cam.dist / ext;
+  // 优先最细层: 只有拉得很远(看不清细节)才降级
+  if (n > 4.5) return 0;
+  if (n > 3.0) return Math.min(1, index.levelCount - 1);
+  return index.levelCount - 1;
+}
+
+// ---------------- 渲染（软光栅） ----------------
+function render() {
+  if (!index || !pix32) return;
+  // 快速路径: 相机/截面/点大小/视口都没变时, 帧没有变化, 跳过整屏重绘
+  const sTmp = cam.az * 1000 + cam.el * 100 + Math.log(cam.dist) * 10 + sec.pos * 77 + (sec.on ? 1 : 0) + (sec.flip ? 0.5 : 0) + segAxisHash() + dotScale * 33 + W * 0.001 + H * 0.002 + sec.axis.length + marks.length * 1e-6;
+  if (sTmp === lastRenderSig) { updateLabels(); updateHud(); return; }
+  lastRenderSig = sTmp;
+  const n = W * H;
+  zbuf.fill(1e30);
+  pix32.fill(0xFF0B1017);
+  const c = cam;
+  const { F, R, U } = camBasis(c);
+  const p = camPos(c);
+  const f = (H * 0.5) / Math.tan(c.fov * 0.5 * Math.PI / 180);
+  const cxp = W * 0.5, cyp = H * 0.5;
+  const lv = index.levels[lod];
+  const K = lv.kpt || 1;
+  const cellM = lv.cellMm;                 // mm
+  const cellF = cellM / 1000;              // 米
+  const mx = index.minX, my = index.minY, mz = index.minZ;
+  const nx = lv.nx, ny = lv.ny, nz = lv.nz;
+  const grid = lv.grid, nodes = lv.nodes, colors = lv.colors;
+  const near = 150, far = 900000;
+  // 截面: 保留 n·p <= d
+  const secOn = sec.on;
+  // 截面位置(米): 沿轴取包围盒的 0..1
+  const axis = sec.axis;
+  const lo = axis === 'x' ? mx : axis === 'y' ? my : mz;
+  const hi = axis === 'x' ? index.maxX : axis === 'y' ? index.maxY : index.maxZ;
+  let sd = 0; // 保留 n·p <= sd
+  if (secOn) {
+    const cut = lo + (hi - lo) * sec.pos;   // 切割位置(米)
+    sd = sec.flip ? -cut : cut;
+  }
+  const snx = axis === 'x' ? 1 : 0, sny = axis === 'y' ? 1 : 0, snz = axis === 'z' ? 1 : 0;
+
+  let drawn = 0;
+  // 局部变量缓存 + 小点单像素快速路径; 点半径每帧只算一次
+  const zbf = zbuf, px = pix32, F0 = F[0], F1 = F[1], F2 = F[2], R0 = R[0], R1 = R[1], R2 = R[2], U0 = U[0], U1 = U[1], U2 = U[2];
+  const p0 = p[0], p1 = p[1], p2 = p[2], Wm1 = W - 1, Hm1 = H - 1;
+  let rad = Math.max(0.55, Math.min(1.3, W / 1080 * 0.75 * (1 + Math.max(0, (cam.dist / (index.maxX - index.minX) / 1000 - 1.0)) * 0.06))) * dotScale;
+  if (rad > 4.5) rad = 4.5;
+  const tinyRad = rad < 0.5;
+  let tiny0 = Math.max(0.55, Math.min(1.3, W / 1080 * 0.75)) * dotScale < 0.5;
+  for (let iz = 0; iz < nz; iz++) {
+    const wz0 = (mz + iz * cellF) * 1000;
+    for (let iy = 0; iy < ny; iy++) {
+      const wy0 = (my + iy * cellF) * 1000;
+      const rowBase = (iz * ny + iy) * nx;
+      for (let ix = 0; ix < nx; ix++) {
+        const gi = grid[rowBase + ix];
+        if (gi === 0xFFFF) continue;
+        const vx = (mx + ix * cellF) * 1000;
+        const nodeBase = gi * K;
+        if (nodeBase + K > colors.length) continue;
+        for (let kk = 0; kk < K; kk++) {
+          const base = (nodeBase + kk) * 10;
+          const dx = nodes.getInt16(base, true), dy = nodes.getInt16(base + 2, true), dz = nodes.getInt16(base + 4, true);
+          const wx = vx + dx;
+          const wy = wy0 + dy;
+          const wz = wz0 + dz;
+          if (secOn) {
+            const val = (snx * wx + sny * wy + snz * wz) / 1000; // 米
+            if (val > sd) continue;
+          }
+          const ax = wx - p[0], ay = wy - p[1], az = wz - p[2];
+          const zc = ax * F[0] + ay * F[1] + az * F[2];
+          if (zc < near || zc > far) continue;
+          const xc = ax * R[0] + ay * R[1] + az * R[2];
+          const yc = ax * U[0] + ay * U[1] + az * U[2];
+          const inv = f / zc;
+          const sx = cxp + xc * inv, sy = cyp - yc * inv;
+          let col = colors[nodeBase + kk];
+          if (secOn) {
+            const d2 = sd - (snx * wx + sny * wy + snz * wz) / 1000;
+            if (d2 < cellF * 0.6) col = 0xFFFF9A3D;
+          }
+          if (tinyRad) {
+            const ix = Math.round(sx), iy = Math.round(sy);
+            if (ix < 0 || iy < 0 || ix > Wm1 || iy > Hm1) continue;
+            const ii = iy * W + ix;
+            if (zc < zbf[ii]) { zbf[ii] = zc; px[ii] = col; }
+            drawn++;
+            continue;
+          }
+          let x0 = Math.floor(sx - rad + 0.5), x1 = Math.floor(sx + rad + 0.5);
+          let y0 = Math.floor(sy - rad + 0.5), y1 = Math.floor(sy + rad + 0.5);
+          if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0;
+          if (x1 > Wm1) x1 = Wm1; if (y1 > Hm1) y1 = Hm1;
+          if (x0 > x1 || y0 > y1) continue;
+          for (let yy = y0; yy <= y1; yy++) {
+            let ii = yy * W + x0;
+            for (let xx = x0; xx <= x1; xx++, ii++) {
+              if (zc < zbf[ii]) { zbf[ii] = zc; px[ii] = col; }
+            }
+          }
+          drawn++;
+        }
+      }
+    }
+  }
+  pointsDrawn = drawn;
+  // 画点位标记: 圆形+十字, 橙色
+  for (let mi = 0; mi < marks.length; mi++) {
+    const mk = marks[mi];
+    const ax = mk.x - p[0], ay = mk.y - p[1], az = mk.z - p[2];
+    const zc = ax * F[0] + ay * F[1] + az * F[2];
+    if (zc < near || zc > far) continue;
+    const xc = ax * R[0] + ay * R[1] + az * R[2];
+    const yc = ax * U[0] + ay * U[1] + az * U[2];
+    const inv = f / zc;
+    const sx = Math.round(cxp + xc * inv), sy = Math.round(cyp - yc * inv);
+    if (sx < -30 || sx > W + 30 || sy < -30 || sy > H + 30) continue;
+    const col = 0xFFFF8A3D;
+    const rr = Math.max(5, Math.round(9 * W / 1080));
+    for (let ang = 0; ang < 360; ang += 3) {
+      const t = ang * Math.PI / 180;
+      const xx = Math.round(sx + Math.cos(t) * rr), yy = Math.round(sy + Math.sin(t) * rr);
+      if (xx >= 0 && xx < W && yy >= 0 && yy < H) pix32[yy * W + xx] = col;
+    }
+    for (let k = -rr; k <= rr; k++) {
+      if (sx + k >= 0 && sx + k < W) pix32[sy * W + sx + k] = col;
+      if (sy + k >= 0 && sy + k < H) pix32[(sy + k) * W + sx] = col;
+    }
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+      const xx = sx + dx, yy = sy + dy;
+      if (xx >= 0 && xx < W && yy >= 0 && yy < H) pix32[yy * W + xx] = col;
+    }
+  }
+  // 写 ImageData (RGBA)
+  // 小端序上 Uint32 视图第 i 项 = B + G<<8 + R<<16 + A<<24；pix32 存的是标准 0xAARRGGBB，直接按字节拆
+  const u32 = imgData32;
+  for (let i = 0, n = pix32.length; i < n; i++) {
+    const c = pix32[i];
+    // 0xAARRGGBB -> little-endian 0xAABBGGRR
+    u32[i] = (c & 0xFF00FF00) | ((c & 0xFF) << 16) | ((c >>> 16) & 0xFF);
+  }
+  ctx.putImageData(imgData, 0, 0);
+  updateLabels();
+  updateHud();
+}
+
+// 把每个点位的名字显示在屏幕坐标上 (HTML 标签层)
+const labels = []; // 每点一个 div
+function ensureLabelEls() {
+  const host = document.getElementById('labels');
+  while (labels.length < marks.length) {
+    const d = document.createElement('div');
+    d.className = 'marker-label';
+    d.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const idx = +d.dataset.idx;
+      if (idx >= 0 && idx < marks.length) openMarkerDialog(idx, marks[idx]);
+    });
+    host.appendChild(d);
+    labels.push(d);
+  }
+  while (labels.length > marks.length) host.removeChild(labels.pop());
+}
+function updateLabels() {
+  ensureLabelEls();
+  if (!index) return;
+  const c = cam;
+  const F = camF(c), R = camR(c), U = camU(c);
+  const p = camPos(c);
+  const f = (H * 0.5) / Math.tan(c.fov * 0.5 * Math.PI / 180);
+  for (let i = 0; i < marks.length; i++) {
+    const mk = marks[i], d = labels[i];
+    d.dataset.idx = i;
+    const ax = mk.x - p[0], ay = mk.y - p[1], az = mk.z - p[2];
+    const zc = ax * F[0] + ay * F[1] + az * F[2];
+    if (zc < 150) { d.style.display = 'none'; continue; }
+    const inv = f / zc;
+    const sx = (W * 0.5 + (ax * R[0] + ay * R[1] + az * R[2]) * inv) / dpr;
+    const sy = (H * 0.5 - (ax * U[0] + ay * U[1] + az * U[2]) * inv) / dpr;
+    d.style.display = 'block';
+    d.style.left = sx + 'px'; d.style.top = sy + 'px';
+    d.textContent = mk.name;
+  }
+}
+function camF(c) { const ce = Math.cos(c.el), se = Math.sin(c.el), ca = Math.cos(c.az), sa = Math.sin(c.az); return [ce*sa, ce*ca, -se]; }
+function camR(c) { const F = camF(c); let R = [F[1], -F[0], 0]; const l = Math.hypot(R[0], R[1]) || 1; if (l < 1e-5) R = [1,0,0]; else R = [R[0]/l, R[1]/l, 0]; return R; }
+function camU(c) { const F = camF(c), R = camR(c); return [R[1]*F[2], -R[0]*F[2], R[0]*F[1]-R[1]*F[0]]; }
+
+function updateHud() {
+  if (!index) return;
+  try { _updateHud(); } catch (e) { hud.textContent = 'HUD错误: ' + e.message; }
+}
+function _updateHud() {
+  const lv = index.levels[lod];
+  const K = lv.kpt || 1;
+  const b = index;
+  hud.innerHTML = `<b>${name}</b> ${Math.round(index.totalPoints / 1e4)} 万点${srcFileBytes ? ' (' + (srcFileBytes / 1048576).toFixed(1) + ' MB)' : ''} <span style="color:#35d0c0">[数据源:${dataSource === 'import' ? '本地导入' : '服务器'}]</span><br>` +
+    `LOD${lod} ${lv.cellMm}mm 显示${pointsDrawn} 距${Math.round(cam.dist / 1000)}m` +
+    (sec.on ? ` <b style="color:#ff9a3d">截面${sec.axis.toUpperCase()}</b>` : '');
+}
+
+// ---------------- 手势 ----------------
+const pointers = new Map();
+let lastSingle = null, lastPinch = null, lastTapTime = 0;
+
+function worldPerPixel() {
+  const f = (H * 0.5) / Math.tan(cam.fov * 0.5 * Math.PI / 180);
+  return cam.dist / f; // 注视点平面上 1 像素对应的世界 mm
+}
+
+function panByPixels(dx, dy) {
+  // 屏幕像素位移 -> 世界位移（在注视点平面）
+  const { F, R, U } = camBasis(cam);
+  const wp = worldPerPixel();
+  const mx = -dx * wp * R[0] + dy * wp * U[0];
+  const my = -dx * wp * R[1] + dy * wp * U[1];
+  const mz = -dx * wp * R[2] + dy * wp * U[2];
+  cam.cx += mx; cam.cy += my; cam.cz += mz;
+  dirty = true;
+}
+
+let tapStart = null, tapMoved = false;
+cv.addEventListener('pointerdown', e => {
+  cv.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  lastSingle = { x: e.clientX, y: e.clientY };
+  tapStart = { x: e.clientX, y: e.clientY, t: performance.now() };
+  tapMoved = false;
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    lastPinch = { cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) };
+  }
+});
+
+cv.addEventListener('pointermove', e => {
+  if (!pointers.has(e.pointerId)) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 1 && lastSingle) {
+    const dx = e.clientX - lastSingle.x, dy = e.clientY - lastSingle.y;
+    lastSingle = { x: e.clientX, y: e.clientY };
+    if (tapStart && Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) > 8) tapMoved = true;
+    if (Math.abs(dx) + Math.abs(dy) === 0) return;
+    // 单指旋转: 水平 -> 方位角, 垂直 -> 俯仰角
+    cam.az -= dx * 0.008;
+    cam.el += dy * 0.008;
+    cam.el = Math.max(-1.3, Math.min(1.55, cam.el));
+    dirty = true;
+  } else if (pointers.size === 2 && lastPinch) {
+    tapMoved = true;
+    const [a, b] = [...pointers.values()];
+    const cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    // 双指捏合 -> 缩放(距离); 中心移动 -> 平移
+    const scale = d / Math.max(1, lastPinch.d);
+    cam.dist /= scale;
+    cam.dist = Math.max(index ? Math.max(index.maxX - index.minX, index.maxY - index.minY, index.maxZ - index.minZ) * 1000 * 0.08 : 2000, Math.min(1.2e6, cam.dist));
+    panByPixels(cx - lastPinch.cx, cy - lastPinch.cy);
+    lastPinch = { cx, cy, d };
+    dirty = true;
+  }
+});
+
+function pointerUp(e) {
+  pointers.delete(e.pointerId);
+  if (pointers.size === 0) {
+    const now = performance.now();
+    // 单击判定 (未移动, 短按): 标点模式下拾取建点
+    if (tapStart && !tapMoved && now - tapStart.t < 600 && e.type === 'pointerup') {
+      if (markMode) {
+        const pt = pickPoint(e.clientX, e.clientY);
+        if (pt) openMarkerDialog(-1, { name: '', note: '', x: pt.x, y: pt.y, z: pt.z });
+      }
+    }
+    // 双击不触发 fitView (避免与单击标点冲突): 只在非标点模式仍然复位
+    if (!tapMoved && now - lastTapTime < 280 && !markMode) { fitView(); }
+    lastTapTime = (!tapMoved) ? now : 0;
+    lastSingle = null; lastPinch = null; tapStart = null; tapMoved = false;
+  } else if (pointers.size === 1) {
+    lastSingle = [...pointers.values()][0];
+    lastPinch = null;
+  }
+}
+cv.addEventListener('pointerup', pointerUp);
+cv.addEventListener('pointercancel', pointerUp);
+cv.addEventListener('dblclick', () => fitView());
+
+// 桌面滚轮缩放 + 右键拖动旋转
+cv.addEventListener('wheel', e => {
+  e.preventDefault();
+  cam.dist *= Math.exp(e.deltaY * 0.0012);
+  cam.dist = Math.max(2000, Math.min(1.2e6, cam.dist));
+  dirty = true;
+}, { passive: false });
+
+// ---------------- 帧循环 ----------------
+function loop() {
+  requestAnimationFrame(loop);
+  const now = performance.now();
+  if (dirty) {
+    const newLod = pickLod();
+    if (newLod !== lod) { lod = newLod; }
+    render();
+    lastDraw = now;
+    dirty = false;
+  }
+}
+
+// ---------------- UI 事件 ----------------
+document.getElementById('btnTop').onclick = () => { cam.az = 0; cam.el = 1.5; dirty = true; };
+document.getElementById('btnMark').onclick = () => {
+  markMode = !markMode;
+  document.getElementById('btnMark').classList.toggle('on', markMode);
+  if (markMode) document.getElementById('secWrap').style.display = 'none';
+};
+// 导出/导入点位 JSON 文件
+document.getElementById('btnExport').onclick = () => {
+  const blob = new Blob([JSON.stringify(marks, null, 1)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'pcd_marks_' + (name || 'points') + '.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+document.getElementById('btnImportPcd').onclick = () => {
+  const inp = document.getElementById('pcdFileInput');
+  inp.value = '';
+  inp.click();
+};
+document.getElementById('pcdFileInput').onchange = () => {
+  const f = document.getElementById('pcdFileInput').files && document.getElementById('pcdFileInput').files[0];
+  if (f) importPcdFile(f);
+};
+document.getElementById('btnImport').onclick = () => {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = '.json,application/json';
+  inp.onchange = () => {
+    const f = inp.files && inp.files[0]; if (!f) return;
+    const rd = new FileReader();
+    rd.onload = () => {
+      try {
+        const arr = JSON.parse(rd.result);
+        if (!Array.isArray(arr)) throw new Error('格式不对');
+        for (const o of arr) if (o && typeof o.x === 'number') marks.push({ name: String(o.name || '点位'), note: String(o.note || ''), x: o.x, y: o.y, z: o.z });
+        saveMarks(); dirty = true;
+      } catch (e) { alert('导入失败: ' + e.message); }
+    };
+    rd.readAsText(f);
+  };
+  inp.click();
+};
+document.getElementById('btnClear').onclick = () => {
+  if (!marks.length) { alert('还没有点位'); return; }
+  if (confirm('删除全部 ' + marks.length + ' 个点位？')) { marks = []; saveMarks(); dirty = true; updateLabels(); }
+};
+
+// ---- 点位: 点击模型拾取 (屏幕像素 -> 在 LOD 网格中找最靠近点击的可见点) ----
+function pickPoint(clientX, clientY) {
+  if (!index) return null;
+  const r = cv.getBoundingClientRect();
+  const px = (clientX - r.left) * dpr, py = (clientY - r.top) * dpr;
+  const c = cam;
+  const F = camF(c), R = camR(c), U = camU(c);
+  const p = camPos(c);
+  const f = (H * 0.5) / Math.tan(c.fov * 0.5 * Math.PI / 180);
+  const lv = index.levels[lod];
+  const K = lv.kpt || 1;
+  const cellMm = lv.cellMm, cellF = cellMm / 1000;
+  const mx = index.minX, my = index.minY, mz = index.minZ;
+  const near = 150;
+  let best = null, bestD = 1e9, bestZ = 1e9;
+  const tol2 = 18 * 18 * dpr * dpr;
+  for (let iz = 0; iz < lv.nz; iz++) {
+    const wz0 = (mz + iz * cellF) * 1000;
+    for (let iy = 0; iy < lv.ny; iy++) {
+      const wy0 = (my + iy * cellF) * 1000;
+      const rowBase = (iz * lv.ny + iy) * lv.nx;
+      for (let ix = 0; ix < lv.nx; ix++) {
+        const gi = lv.grid[rowBase + ix];
+        if (gi === 0xFFFF) continue;
+        const nodeBase = gi * K;
+        if (nodeBase + K > lv.nodeCount) continue;
+        const vx = (mx + ix * cellF) * 1000;
+        for (let kk = 0; kk < K; kk++) {
+          const b = (nodeBase + kk) * 10;
+          const wx = vx + lv.nodes.getInt16(b, true), wy = wy0 + lv.nodes.getInt16(b + 2, true), wz = wz0 + lv.nodes.getInt16(b + 4, true);
+          const ax = wx - p[0], ay = wy - p[1], az = wz - p[2];
+          const zc = ax * F[0] + ay * F[1] + az * F[2];
+          if (zc < near) continue;
+          const inv = f / zc;
+          const sx = W * 0.5 + (ax * R[0] + ay * R[1] + az * R[2]) * inv;
+          const sy = H * 0.5 - (ax * U[0] + ay * U[1] + az * U[2]) * inv;
+          const d2 = (sx - px) * (sx - px) + (sy - py) * (sy - py);
+          if (d2 <= tol2 && (zc < bestZ - 3000 || (Math.abs(zc - bestZ) <= 3000 && d2 < bestD))) {
+            best = { x: wx, y: wy, z: wz }; bestZ = zc; bestD = d2;
+          }
+        }
+      }
+    }
+  }
+  return best;
+}
+
+// ---- 对话框 ----
+let dlgPoint = null; // 当前对话框对应的坐标 (新建时)
+function openMarkerDialog(idx, mk) {
+  editIdx = idx;
+  dlgPoint = { x: mk.x, y: mk.y, z: mk.z };
+  document.getElementById('mdTitle').textContent = idx >= 0 ? '编辑点位' : '新建点位';
+  document.getElementById('mdPos').textContent = '坐标  X=' + (mk.x / 1000).toFixed(1) + '  Y=' + (mk.y / 1000).toFixed(1) + '  Z=' + (mk.z / 1000).toFixed(1) + '  (m)';
+  document.getElementById('mdName').value = idx >= 0 ? (mk.name || '') : '';
+  document.getElementById('mdNote').value = idx >= 0 ? (mk.note || '') : '';
+  document.getElementById('mdDel').style.display = idx >= 0 ? 'inline-block' : 'none';
+  document.getElementById('markerDlg').style.display = 'block';
+  document.getElementById('mdName').focus();
+}
+function closeMarkerDialog() { document.getElementById('markerDlg').style.display = 'none'; editIdx = -1; dlgPoint = null; }
+document.getElementById('mdCancel').onclick = closeMarkerDialog;
+document.getElementById('mdDel').onclick = () => {
+  if (editIdx >= 0) { marks.splice(editIdx, 1); saveMarks(); dirty = true; updateLabels(); }
+  closeMarkerDialog();
+};
+document.getElementById('mdSave').onclick = () => {
+  const name = document.getElementById('mdName').value.trim() || ('点位' + (marks.length + 1));
+  const note = document.getElementById('mdNote').value.trim();
+  if (editIdx >= 0 && editIdx < marks.length) {
+    marks[editIdx].name = name; marks[editIdx].note = note;
+  } else if (dlgPoint) {
+    marks.push({ name, note, x: dlgPoint.x, y: dlgPoint.y, z: dlgPoint.z });
+  }
+  saveMarks(); dirty = true; updateLabels(); closeMarkerDialog();
+};
+
+// 点位存储: 浏览器 localStorage, 同时可下载 json
+function saveMarks() {
+  try { localStorage.setItem('pcd_marks_v1', JSON.stringify(marks)); } catch (e) {}
+}
+function loadMarks() {
+  try { marks = JSON.parse(localStorage.getItem('pcd_marks_v1') || '[]'); } catch (e) { marks = []; }
+  if (!Array.isArray(marks)) marks = [];
+}
+
+// 点大小滑条
+document.getElementById('dotRange').oninput = e => {
+  dotScale = e.target.value / 100;
+  document.getElementById('dotVal').textContent = dotScale.toFixed(1) + '×';
+  dirty = true;
+};
+document.getElementById('btnSpin').onclick = () => {
+  // 绕注视点连续旋转 180°，方便看侧面/背面
+  const start = cam.az, t0 = performance.now();
+  const step = () => {
+    const k = Math.min(1, (performance.now() - t0) / 900);
+    cam.az = start + k * Math.PI;
+    dirty = true;
+    if (k < 1) requestAnimationFrame(step);
+  };
+  step();
+};
+document.getElementById('btnReset').onclick = () => fitView();
+document.getElementById('btnSec').onclick = () => {
+  sec.on = !sec.on;
+  document.getElementById('btnSec').classList.toggle('on', sec.on);
+  var sw = document.getElementById('secWrap'); if (sw) sw.style.display = sec.on ? 'block' : 'none';
+  dirty = true;
+};
+for (const ax of ['x', 'y', 'z']) {
+  document.getElementById('sec' + ax.toUpperCase()).onclick = () => {
+    sec.axis = ax;
+    for (const o of ['x', 'y', 'z']) document.getElementById('sec' + o.toUpperCase()).classList.toggle('on', o === ax);
+    updateSecCtl(); dirty = true;
+  };
+}
+document.getElementById('secPos').oninput = e => { sec.pos = e.target.value / 1000; dirty = true; };
+document.getElementById('secFlip').oninput = e => { sec.flip = +e.target.value; dirty = true; };
+function updateSecCtl() {
+  document.getElementById('secPos').value = Math.round(sec.pos * 1000);
+  document.getElementById('secFlip').value = sec.flip;
+}
+
+// ---------------- 加载 (服务器 -> 全量下载原始 .pcd -> 浏览器本地体素化) ----------------
+async function loadFile(nm) {
+  name = nm;
+  const ld = document.getElementById('loading');
+  const ldTxt = document.getElementById('ldTxt'), ldBar = document.getElementById('ldBar');
+  ld.classList.remove('hide');
+  try {
+    ldTxt.textContent = '服务器：下载原始 pcd ' + nm + ' …'; ldBar.style.width = '3%';
+    const resp = await fetch(`/files/${encodeURIComponent(nm)}/pcd`);
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const total = +(resp.headers.get('Content-Length') || 0);
+    const reader = resp.body && resp.body.getReader ? resp.body.getReader() : null;
+    let ab;
+    if (reader) {
+      const chunks = []; let done = 0;
+      for (;;) {
+        const r = await reader.read();
+        if (r.done) break;
+        chunks.push(r.value); done += r.value.length;
+        if (total) {
+          ldTxt.textContent = '服务器：下载原始 pcd … ' + (done / 1048576).toFixed(0) + '/' + (total / 1048576).toFixed(0) + ' MB';
+          ldBar.style.width = Math.min(60, 3 + done / total * 57) + '%';
+        }
+      }
+      const all = new Uint8Array(done); let o = 0;
+      for (const c of chunks) { all.set(c, o); o += c.length; }
+      ab = all.buffer;
+    } else {
+      ab = await resp.arrayBuffer();
+    }
+    ldTxt.textContent = '服务器 → 浏览器本地体素化（' + (ab.byteLength / 1048576).toFixed(0) + ' MB）…';
+    ldBar.style.width = '65%';
+    await new Promise(r => setTimeout(r, 20));
+    const pcdi = buildPcdiFromPcd(ab, (pct, msg) => {
+      ldTxt.textContent = '浏览器本地体素化 · ' + (msg || '');
+      ldBar.style.width = (65 + pct * 0.25) + '%';
+    });
+    await new Promise(r => setTimeout(r, 10));
+    ldBar.style.width = '92%';
+    ldTxt.textContent = '解析索引… (' + (pcdi.byteLength / 1048576).toFixed(2) + 'MB)';
+    srcFileBytes = ab.byteLength;
+    index = parsePcdi(pcdi);
+    dataSource = 'server';
+    lod = index.levelCount - 1;
+    fitView();
+    render();            // 立即画一帧
+    // 再延迟几帧补画，兼容无头浏览器/后台标签页 rAF 延迟的情况
+    setTimeout(() => { if (index) { render(); ld.classList.add('hide'); } }, 300);
+    ld.classList.add('hide');
+    dirty = true;
+    // 若当前不受 rAF 驱动（后台标签/无头），用定时器兜底刷新几次
+    let guard = 0;
+    const guardTimer = setInterval(() => {
+      render();
+      if (++guard > 12) clearInterval(guardTimer);
+    }, 250);
+  } catch (err) {
+    ldTxt.textContent = '加载失败: ' + err.message;
+    document.getElementById('ldBar').style.width = '100%';
+    console.error(err);
+    // 保留错误信息到 DOM 便于排查
+    _lastError = (err && err.stack) ? err.stack : String(err);
+  }
+}
+
+// 导入外部 pcd 文件 (数据源换成用户本地文件; 其余同样在浏览器本地: 建 pcdi 索引 + 渲染)
+async function importPcdFile(file) {
+  const ld = document.getElementById('loading');
+  const ldTxt = document.getElementById('ldTxt'), ldBar = document.getElementById('ldBar');
+  ld.classList.remove('hide');
+  try {
+    ldTxt.textContent = '本地导入：读取文件 ' + file.name + '（' + (file.size / 1048576).toFixed(1) + ' MB）…'; ldBar.style.width = '5%';
+    const buf = await file.arrayBuffer();
+    ldBar.style.width = '20%';
+    ldTxt.textContent = '浏览器本地体素化（' + (buf.byteLength / 1048576).toFixed(0) + 'MB）…';
+    await new Promise(r => setTimeout(r, 20));
+    const pcdi = buildPcdiFromPcd(buf, (pct, msg) => {
+      ldTxt.textContent = '本地体素化 · ' + (msg || '');
+      ldBar.style.width = (20 + pct * 0.7) + '%';
+    });
+    await new Promise(r => setTimeout(r, 10));
+    ldTxt.textContent = '解析索引… (' + (pcdi.byteLength / 1048576).toFixed(2) + 'MB)';
+    srcFileBytes = buf.byteLength;
+    index = parsePcdi(pcdi);
+    name = file.name;
+    dataSource = 'import';
+    lod = index.levelCount - 1;
+    fitView();
+    render();
+    setTimeout(() => { if (index) { render(); ld.classList.add('hide'); } }, 300);
+    ld.classList.add('hide');
+    dirty = true;
+    let guard = 0;
+    const guardTimer = setInterval(() => {
+      render();
+      if (++guard > 12) clearInterval(guardTimer);
+    }, 250);
+  } catch (err) {
+    ldTxt.textContent = '导入失败: ' + err.message;
+    document.getElementById('ldBar').style.width = '100%';
+    console.error(err);
+    _lastError = (err && err.stack) ? err.stack : String(err);
+  }
+}
+
+async function boot() {
+  loadMarks();
+  resize();
+  requestAnimationFrame(loop);
+  // 文件列表
+  let files = [];
+  try { files = await (await fetch('/files')).json(); } catch (e) {}
+  const sel = document.getElementById('fileSel');
+  sel.innerHTML = '';
+  for (const f of files) {
+    const o = document.createElement('option');
+    o.value = f.name; o.textContent = f.name + ' (' + (f.size / 1048576).toFixed(0) + 'MB)';
+    sel.appendChild(o);
+  }
+  sel.onchange = () => loadFile(sel.value);
+  window.addEventListener('resize', () => { resize(); });
+  if (window.__AUTO_FILE__) {
+    for (let i = 0; i < files.length; i++) if (files[i].name === window.__AUTO_FILE__) sel.selectedIndex = i;
+  }
+  if (files.length) await loadFile(window.__AUTO_FILE__ || files[0].name);
+  else { document.getElementById('loading').classList.add('hide'); hud.textContent = '服务端没有 .pcd 文件'; }
+}
+boot();
+</script>
+</body>
+</html>

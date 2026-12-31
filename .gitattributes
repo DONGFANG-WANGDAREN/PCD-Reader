@@ -1,0 +1,2 @@
+Map/map.pcd filter=lfs diff=lfs merge=lfs -text
+*.so filter=lfs diff=lfs merge=lfs -text
